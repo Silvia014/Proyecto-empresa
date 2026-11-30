@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .guardrails import inspect_input, language_of, output_allowed, record, safe_reply, summary
 from .graph import get_run_trace, run_agent
 from .memory_decision import handle_pending_memory
 from .memory_generation import memory_access, proposal_prompt
@@ -41,6 +42,10 @@ def ask_agent(
     request: AgentQuestion,
     current_user=Depends(require_permission("knowledge")),
 ) -> AgentResult:
+    initial_gate = inspect_input(request.question, before_confirmation=True)
+    if initial_gate.answer:
+        return AgentResult(run_id=str(uuid4()), status="success", answer=initial_gate.answer)
+
     try:
         question: str | None = request.question
         decision = None
@@ -49,13 +54,14 @@ def ask_agent(
         actor_id = str(current_user["id"])
         if request.memory_proposal_id and not conversation_id:
             raise HTTPException(status_code=400, detail="A conversation ID is required to resolve a proposal.")
+        access = memory_access(current_user)
+        location = request.location_id
+        if location and location not in access:
+            record("location_scope", "security", "block")
+            raise HTTPException(status_code=403, detail="You do not have access to this restaurant.")
         if conversation_id:
             init_memory_store()
             maintain_memory_store()
-            access = memory_access(current_user)
-            location = request.location_id
-            if location and location not in access:
-                raise HTTPException(status_code=403, detail="You do not have memory access for this restaurant.")
             decision, question = handle_pending_memory(
                 message=request.question,
                 conversation_id=conversation_id,
@@ -67,19 +73,29 @@ def ask_agent(
             if decision is not None and not question:
                 return AgentResult(run_id=str(uuid4()), status="success", memory_decision=decision)
 
-            if not location:
-                text = (question or "").casefold().replace("_", " ").replace("-", " ")
-                mentions = [key for key in access if re.search(
-                    rf"(?<!\w){re.escape(key.casefold().replace('_', ' ').replace('-', ' '))}(?!\w)", text,
-                )]
-                location = mentions[0] if len(mentions) == 1 else None
-            facts = read_memories(actor_id=actor_id, location_id=location, authorized_location_ids=frozenset(access))
-            memory = {"actor_id": actor_id, "access": access, "facts": facts, "location": location}
+        gate = inspect_input(question or "")
+        if gate.answer:
+            return AgentResult(run_id=str(uuid4()), status="success", answer=gate.answer, memory_decision=decision)
 
-        result = run_agent(question or "", actor=current_user, memory=memory) if memory else run_agent(question or "", actor=current_user)
+        if not location:
+            text = (question or "").casefold().replace("_", " ").replace("-", " ")
+            mentions = [key for key in access if re.search(
+                rf"(?<!\w){re.escape(key.casefold().replace('_', ' ').replace('-', ' '))}(?!\w)", text,
+            )]
+            location = mentions[0] if len(mentions) == 1 else None
+        facts = read_memories(actor_id=actor_id, location_id=location, authorized_location_ids=frozenset(access)) if conversation_id else []
+        memory = {
+            "actor_id": actor_id, "access": access, "facts": facts, "location": location,
+            "guarded": True, "proposals_enabled": bool(conversation_id),
+        }
+        result = run_agent(question or "", actor=current_user, memory=memory)
         result["memory_decision"] = decision
         candidate = result.pop("memory_candidate", None)
         language = result.pop("memory_language", None) or "en"
+        if result["status"] == "success" and not output_allowed(result.get("answer")):
+            result["answer"] = safe_reply("output", language_of(question or request.question))
+            result["trace"] = []
+            candidate = None
         duplicate = candidate and any(
             all(fact[key] == candidate[key] for key in ("scope_key", "category", "topic", "fact"))
             for fact in (memory or {}).get("facts", [])
@@ -115,6 +131,13 @@ def ask_agent(
         return JSONResponse(status_code=502, content=result)
 
     return AgentResult(**result)
+
+
+@router.get("/guardrails/summary")
+def read_guardrail_summary(current_user=Depends(require_permission("knowledge"))) -> dict:
+    if current_user.get("role") not in {"admin", "superadmin"}:
+        raise HTTPException(status_code=403, detail="Administrator access is required.")
+    return {"scope": "current_process", "activations": summary()}
 
 
 @router.get("/traces/{run_id}", dependencies=[Depends(require_permission("knowledge"))])

@@ -1,0 +1,32 @@
+name: Manager agent guardrails
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "services/api/app/rag/**"
+      - "data/pipelines/rag.py"
+      - "mcps/**"
+      - "tests/pipelines/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/agent-guardrails.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic-harness:
+    runs-on: ubuntu-latest
+    env:
+      RAG_CHECKPOINT_DB: /tmp/brasaland-guardrails-ci.sqlite3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.12 --dev
+      - run: >-
+          uv run --no-sync pytest -q
+          tests/pipelines/test_agent_guardrails.py
+          tests/pipelines/test_agent_memory.py
+          tests/pipelines/test_rag_graph.py
+          tests/pipelines/test_brasaland_mcp_server.py
