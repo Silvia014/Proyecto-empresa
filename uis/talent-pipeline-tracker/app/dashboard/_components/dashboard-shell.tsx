@@ -93,7 +93,7 @@ export default function DashboardShell({
   }, [router, supabase]);
 
   const sections = useMemo(() => getCrmSections(locations).filter((section) =>
-    user ? canAccess(user.role, (section.slug === "online-orders" ? "orders" : section.slug) as StaffPermission) : false
+    user ? (section.slug === "inventory" && user.role === "staff") || canAccess(user.role, (section.slug === "online-orders" ? "orders" : section.slug) as StaffPermission) : false
   ), [locations, user]);
   const activeSection =
     getCrmSectionBySlug(initialSectionSlug, locations) && sections.some((section) => section.slug === initialSectionSlug)
@@ -158,6 +158,7 @@ export default function DashboardShell({
 
           <div className="flex flex-col gap-3 sm:flex-row">
             {(user.role === "admin" || user.role === "superadmin") && <Link href="/register" className="rounded-lg border border-[#5a1f2b] px-4 py-2 text-center text-sm font-medium text-[#5a1f2b] hover:bg-[#5a1f2b] hover:text-white">Create staff account</Link>}
+            {(user.role === "admin" || user.role === "superadmin") && <Link href="/dashboard/staff" className="rounded-lg border border-[#5a1f2b] px-4 py-2 text-center text-sm font-medium text-[#5a1f2b] hover:bg-[#5a1f2b] hover:text-white">Staff directory</Link>}
             <button
               onClick={handleLogout}
               className="w-full rounded-lg border border-[#5a1f2b] px-4 py-2 text-sm font-medium text-[#5a1f2b] hover:bg-[#5a1f2b] hover:text-white sm:w-auto"
@@ -168,7 +169,7 @@ export default function DashboardShell({
         </div>
       </header>
 
-      <section className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:py-10">
+      <section className={`mx-auto px-4 py-6 sm:px-6 sm:py-8 lg:py-10 ${activeSection?.slug === "inventory" ? "max-w-[1700px]" : "max-w-7xl"}`}>
         <div className="mb-8 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <p className="text-sm text-gray-500">Welcome back</p>
@@ -199,7 +200,7 @@ export default function DashboardShell({
           </div>
         </div>
 
-        <div className="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
+        <div className={`grid gap-6 ${activeSection?.slug === "inventory" ? "lg:grid-cols-[220px_minmax(0,1fr)]" : "lg:grid-cols-[320px_minmax(0,1fr)]"}`}>
           <aside className="rounded-3xl bg-white p-4 shadow-sm">
             <div className="mb-4 px-2">
               <p className="text-xs font-semibold uppercase tracking-[0.24em] text-[#5a1f2b]">
@@ -311,7 +312,7 @@ export default function DashboardShell({
              activeSection?.slug === "suppliers" ? <SuppliersWorkspace /> :
              activeSection?.slug === "customers" ? <CustomersWorkspace /> :
              activeSection?.slug === "locations" ? <LocationsWorkspace locations={locations} /> :
-             activeSection?.slug === "inventory" ? <InventoryWorkspace /> :
+             activeSection?.slug === "inventory" ? <InventoryWorkspace role={user.role} /> :
              activeSection?.slug === "orders" ? <OrdersWorkspace /> :
              activeSection?.slug === "brasapuntos" ? <IntakeHub view="members" /> :
              activeSection?.slug === "knowledge" ? <KnowledgeAssistant embedded /> :

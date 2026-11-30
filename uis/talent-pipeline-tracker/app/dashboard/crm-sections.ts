@@ -72,9 +72,9 @@ const sectionDefinitions = [
     ctaLabel: "Open HR workspace", recordsTitle: "Staff and applications",
   },
   {
-    slug: "inventory", title: "Inventory", route: "/dashboard/inventory",
-    navLabel: "Stock room", description: "Inventory records.",
-    panelTitle: "Inventory records", panelDescription: "Inventory information currently available in the ERP database.",
+    slug: "inventory", title: "Suppliers & Inventory", route: "/dashboard/inventory",
+    navLabel: "Purchasing and kitchen operations", description: "Stock, ingredients, suppliers, and recipes.",
+    panelTitle: "Suppliers & Inventory", panelDescription: "Manage stock, plan ingredient orders, track costs and issues, and publish kitchen recipes.",
     ctaLabel: "Open inventory workspace", recordsTitle: "Inventory items",
   },
   {
