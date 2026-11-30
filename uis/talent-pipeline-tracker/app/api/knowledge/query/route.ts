@@ -11,6 +11,8 @@ type AgentResponse = {
   run_id?: unknown;
   status?: unknown;
   trace?: unknown;
+  memory_decision?: unknown;
+  memory_proposal?: unknown;
 };
 
 function apiBase() {
@@ -30,7 +32,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const body = await request.json().catch(() => null) as { question?: unknown } | null;
+  const body = await request.json().catch(() => null) as { question?: unknown; conversation_id?: unknown; memory_proposal_id?: unknown } | null;
   const question = typeof body?.question === "string" ? body.question.trim() : "";
 
   if (!question || question.length > 2000) {
@@ -57,7 +59,11 @@ export async function POST(request: Request) {
         Accept: "application/json",
         ...(authorization ? { Authorization: authorization } : {}),
       },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({
+        question,
+        conversation_id: typeof body?.conversation_id === "string" ? body.conversation_id : undefined,
+        memory_proposal_id: typeof body?.memory_proposal_id === "string" ? body.memory_proposal_id : undefined,
+      }),
       cache: "no-store",
       signal: AbortSignal.timeout(60_000),
     });
@@ -77,14 +83,15 @@ export async function POST(request: Request) {
           run_id: typeof result?.run_id === "string" ? result.run_id : null,
           status: typeof result?.status === "string" ? result.status : null,
           trace: Array.isArray(result?.trace) ? result.trace : [],
+          memory_decision: typeof result?.memory_decision === "string" ? result.memory_decision : null,
         },
         { status: response.status >= 500 ? 502 : response.status },
       );
     }
 
     if (
-      typeof result?.answer !== "string"
-      || !result.answer.trim()
+      !result
+      || (!(typeof result.answer === "string" && result.answer.trim()) && typeof result.memory_decision !== "string")
       || typeof result.run_id !== "string"
       || !Array.isArray(result.trace)
     ) {
@@ -100,6 +107,8 @@ export async function POST(request: Request) {
         run_id: result.run_id,
         status: typeof result.status === "string" ? result.status : "success",
         trace: result.trace,
+        memory_decision: result.memory_decision ?? null,
+        memory_proposal: result.memory_proposal ?? null,
       },
       { headers: { "Cache-Control": "no-store" } },
     );

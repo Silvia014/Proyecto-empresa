@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 type TraceEvent = {
@@ -17,14 +17,19 @@ type TraceEvent = {
   next?: string[];
 };
 
+type MemoryProposal = { id: string; prompt: string; language: "es" | "en" };
+
 type KnowledgeResponse = {
-  answer: string;
+  answer: string | null;
+  memory_proposal: MemoryProposal | null;
+  memory_decision: string | null;
   run_id: string;
   status: string;
   trace: TraceEvent[];
 };
 
 type KnowledgeError = {
+  memory_decision?: string | null;
   error?: string;
   detail?: string;
   run_id?: string | null;
@@ -44,10 +49,25 @@ export default function KnowledgeAssistant({
   const [trace, setTrace] = useState<TraceEvent[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [proposal, setProposal] = useState<MemoryProposal | null>(null);
+  const [memoryNotice, setMemoryNotice] = useState("");
+  const conversation = useRef<string | null>(null);
+
+  function reportDecision(decision: string, spanish: boolean) {
+    setProposal(null);
+    const saved = decision === "approved" || decision === "edited";
+    setMemoryNotice(spanish
+      ? saved ? "Recuerdo guardado." : "Propuesta cerrada. La memoria permanece igual."
+      : saved ? "Memory saved." : "Proposal closed. Saved memory is unchanged.");
+  }
 
   async function ask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const cleanedQuestion = question.trim();
+    await send(question);
+  }
+
+  async function send(message: string) {
+    const cleanedQuestion = message.trim();
     if (!cleanedQuestion || loading) return;
 
     setLoading(true);
@@ -55,6 +75,7 @@ export default function KnowledgeAssistant({
     setRunId("");
     setTrace([]);
     setError("");
+    setMemoryNotice("");
 
     try {
       const supabase = createClient();
@@ -63,18 +84,25 @@ export default function KnowledgeAssistant({
         throw new Error("Sign in again to use the knowledge assistant.");
       }
 
+      conversation.current ??= crypto.randomUUID();
       const response = await fetch("/api/knowledge/query", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ question: cleanedQuestion }),
+        body: JSON.stringify({
+          question: cleanedQuestion,
+          conversation_id: conversation.current,
+          memory_proposal_id: proposal?.id,
+        }),
       });
 
       if (!response.ok) {
         const body = await response.json().catch(() => null) as KnowledgeError | null;
         if (body?.run_id) setRunId(body.run_id);
+        if (body?.memory_decision) reportDecision(body.memory_decision, proposal?.language === "es");
+        if (response.status === 409) setProposal(null);
         if (Array.isArray(body?.trace)) setTrace(body.trace);
         throw new Error(
           body?.error || body?.detail || `The assistant returned HTTP ${response.status}.`,
@@ -82,14 +110,17 @@ export default function KnowledgeAssistant({
       }
 
       const data = await response.json() as KnowledgeResponse;
-      if (!data.answer?.trim() || !data.run_id || !Array.isArray(data.trace)) {
+      if ((!data.answer?.trim() && !data.memory_decision) || !data.run_id || !Array.isArray(data.trace)) {
         throw new Error("The assistant returned an invalid response.");
       }
 
-      setAnswer(data.answer);
+      if (data.memory_decision) reportDecision(data.memory_decision, proposal?.language === "es");
+      setProposal(data.memory_proposal || null);
+      setAnswer(data.answer || "");
+      setQuestion("");
       setRunId(data.run_id);
       setTrace(data.trace);
-      onAnswer?.(cleanedQuestion, data.answer);
+      if (data.answer) onAnswer?.(cleanedQuestion, data.answer);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not reach the knowledge assistant.");
     } finally {
@@ -101,10 +132,10 @@ export default function KnowledgeAssistant({
     <main className={embedded ? "text-slate-900 dark:text-slate-100" : "min-h-screen bg-[#f5f0e8] px-4 py-10 text-slate-900 dark:bg-slate-950 dark:text-slate-100 sm:px-6"}>
       <section className={embedded ? "max-w-3xl" : "mx-auto max-w-3xl"}>
         <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#8c6a52]">
-          Brasaland · Executive knowledge
+          Brasaland · Restaurant operations
         </p>
         <h1 className="mt-2 font-serif text-3xl font-bold text-[#5a1f2b] dark:text-rose-200">
-          Ask the knowledge base
+          Manager support agent
         </h1>
         <p className="mt-3 text-sm leading-6 text-slate-600 dark:text-slate-300">
           Ask about documented policies, current incident tickets, or inventory stock. The assistant chooses the right source and tells you when live data cannot be confirmed.
@@ -126,7 +157,7 @@ export default function KnowledgeAssistant({
           />
           <div className="flex items-center justify-between gap-3">
             <span className="text-xs text-slate-500">
-              Answers rely on the indexed Brasaland documents.
+              The assistant checks company documents, live records, and approved memories.
             </span>
             <button
               type="submit"
@@ -146,7 +177,31 @@ export default function KnowledgeAssistant({
           <p className="mt-3 whitespace-pre-wrap text-sm leading-7">{answer}</p>
         </section>}
 
-        {runId && <details className="mt-4 rounded-xl border border-[#d8c9b5] bg-white p-4 text-sm dark:border-slate-700 dark:bg-slate-900">
+        {memoryNotice && <p role="status" className="mt-4 text-sm">{memoryNotice}</p>}
+
+        {proposal && <section aria-label="Memory proposal" className="mt-4 rounded-xl border border-[#d8c9b5] bg-white p-4 text-sm dark:bg-slate-900">
+          <p>{proposal.prompt}</p>
+          <p className="mt-2">{proposal.language === "es"
+            ? "Responde Sí o No. Para corregir el valor, escribe Editar: seguido del nuevo valor. Puedes añadir otra pregunta en la línea siguiente."
+            : "Reply Yes or No. To correct the value, type Edit: followed by the new value. You can add another question on the next line."}</p>
+          <div className="mt-3 flex gap-3">
+            <button type="button" disabled={loading} className="rounded-lg border px-3 py-2 disabled:opacity-50" onClick={() => void send(proposal.language === "es" ? "Sí" : "Yes")}>{proposal.language === "es" ? "Sí, recordar" : "Yes, remember"}</button>
+            <button type="button" disabled={loading} className="rounded-lg border px-3 py-2 disabled:opacity-50" onClick={() => void send("No")}>{proposal.language === "es" ? "No guardar" : "Do not save"}</button>
+          </div>
+        </section>}
+
+        <button type="button" disabled={loading} className="mt-4 text-sm underline disabled:opacity-50" onClick={() => {
+          conversation.current = null;
+          setProposal(null);
+          setQuestion("");
+          setAnswer("");
+          setTrace([]);
+          setRunId("");
+          setError("");
+          setMemoryNotice("");
+        }}>New conversation</button>
+
+        {runId && trace.length > 0 && <details className="mt-4 rounded-xl border border-[#d8c9b5] bg-white p-4 text-sm dark:border-slate-700 dark:bg-slate-900">
           <summary className="cursor-pointer font-semibold text-[#5a1f2b] dark:text-rose-200">
             Execution trace · {trace.length} steps
           </summary>

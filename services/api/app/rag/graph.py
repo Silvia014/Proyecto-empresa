@@ -20,6 +20,7 @@ from data.pipelines.rag import (
     generate_answer_with_live_sources,
     retrieve,
 )
+from .memory_generation import response_with_memory, validate_candidate
 from .tools import (
     IncidentLookupInput,
     IncidentLookupResult,
@@ -39,6 +40,9 @@ class AgentState(TypedDict, total=False):
     incident_query: dict[str, Any]
     inventory_query: dict[str, Any]
     actor_role: str
+    memory: dict
+    memory_candidate: dict | None
+    memory_language: str
     context: list[dict[str, Any]]
     incident_result: dict[str, Any]
     inventory_result: dict[str, Any]
@@ -258,7 +262,27 @@ def lookup_inventory_tool(state: AgentState) -> AgentState:
     }
 
 
+def _generate_manager(state: AgentState, live: dict, node: str) -> AgentState:
+    memory = state["memory"]
+    response = response_with_memory(state["question"], state.get("context", []), live, memory)
+    candidate = (
+        validate_candidate(response.memory_proposal, state["question"], memory, live)
+        if response.memory_proposal else None
+    )
+    return {
+        "answer": response.answer,
+        "memory_candidate": ({
+            "category": candidate.category, "scope_key": candidate.scope_key,
+            "topic": candidate.topic, "fact": candidate.fact,
+        } if candidate else None),
+        "memory_language": response.language,
+        "trace": _append_trace(state, {"node": node, "status": "completed", "memory_proposed": candidate is not None}),
+    }
+
+
 def generate_with_context(state: AgentState) -> AgentState:
+    if "memory" in state:
+        return _generate_manager(state, {}, "generate_with_context")
     answer = generate_answer(state["question"], state.get("context", []))
     return {
         "answer": answer,
@@ -270,6 +294,8 @@ def generate_with_context(state: AgentState) -> AgentState:
 
 
 def answer_without_context(state: AgentState) -> AgentState:
+    if "memory" in state:
+        return _generate_manager(state, {}, "answer_without_context")
     answer = generate_answer(state["question"], [])
     return {
         "answer": answer,
@@ -286,6 +312,8 @@ def generate_from_sources(state: AgentState) -> AgentState:
         live_results["incident_service"] = state["incident_result"]
     if "inventory_result" in state:
         live_results["inventory_service"] = state["inventory_result"]
+    if "memory" in state:
+        return _generate_manager(state, live_results, "generate_from_sources")
     answer = generate_answer_with_live_sources(
         state["question"],
         state.get("context", []),
@@ -402,12 +430,14 @@ def get_run_trace(run_id: str) -> list[dict[str, Any]]:
     return events
 
 
-def run_agent(question: str, *, actor: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_agent(question: str, *, actor: dict[str, Any] | None = None, memory: dict | None = None) -> dict[str, Any]:
     run_id = str(uuid4())
     config = {"configurable": {"thread_id": run_id}}
     initial_state: AgentState = {"question": question, "trace": []}
     if actor and isinstance(actor.get("role"), str):
         initial_state["actor_role"] = actor["role"]
+    if memory is not None:
+        initial_state["memory"] = memory
     try:
         result = graph.invoke(initial_state, config=config)
         trace = get_run_trace(run_id)
@@ -433,6 +463,8 @@ def run_agent(question: str, *, actor: dict[str, Any] | None = None) -> dict[str
         "run_id": run_id,
         "status": "success",
         "answer": result.get("answer"),
+        "memory_candidate": result.get("memory_candidate"),
+        "memory_language": result.get("memory_language"),
         "error": None,
         "trace": trace,
     }
