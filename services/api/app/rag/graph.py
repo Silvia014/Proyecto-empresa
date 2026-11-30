@@ -20,6 +20,7 @@ from data.pipelines.rag import (
     generate_answer_with_live_sources,
     retrieve,
 )
+from .guardrails import isolate_documents, isolate_tools, record
 from .memory_generation import response_with_memory, validate_candidate
 from .tools import (
     IncidentLookupInput,
@@ -133,6 +134,8 @@ def classify_request(state: AgentState) -> AgentState:
 
 def retrieve_context(state: AgentState) -> AgentState:
     context = retrieve(state["question"])
+    if state.get("memory", {}).get("guarded"):
+        context = isolate_documents(context)
     trace_entry = {
         "node": "retrieve_context",
         "status": "completed",
@@ -223,7 +226,25 @@ def lookup_incident(state: AgentState) -> AgentState:
     """Call the existing read-only incidents API through the OAuth-protected MCP server."""
     try:
         request = IncidentLookupInput.model_validate(state.get("incident_query", {}))
-        result = lookup_incidents(request)
+        memory = state.get("memory", {})
+        if memory.get("guarded"):
+            access = memory["access"]
+            branch = memory.get("location") or request.branch
+            if (request.branch and request.branch not in access) or (branch and branch not in access) or (not branch and not request.ticket_id):
+                record("incident_scope", "security", "block")
+                result = IncidentLookupResult(status="unavailable")
+            elif not access:
+                record("incident_scope", "security", "block")
+                result = IncidentLookupResult(status="unavailable")
+            else:
+                result = lookup_incidents(request.model_copy(update={"branch": branch}))
+                visible = [row for row in result.incidents if row.branch in access and (not branch or row.branch == branch)]
+                if len(visible) != len(result.incidents):
+                    record("incident_scope", "security", "drop")
+                if result.status == "success":
+                    result = result.model_copy(update={"incidents": visible, "status": "success" if visible else "not_found"})
+        else:
+            result = lookup_incidents(request)
     except Exception:
         logger.exception("Incident tool failed")
         result = IncidentLookupResult(status="unavailable")
@@ -245,7 +266,26 @@ def lookup_inventory_tool(state: AgentState) -> AgentState:
     """Read stock through MCP after checking the staff role."""
     try:
         request = InventoryLookupInput.model_validate(state.get("inventory_query", {}))
-        result = lookup_inventory(request, actor_role=state.get("actor_role"))
+        memory = state.get("memory", {})
+        if memory.get("guarded"):
+            # Inventory may use different IDs from the incident catalogue.
+            mapping = json.loads(os.getenv("AGENT_INVENTORY_LOCATION_MAP_JSON", "{}"))
+            mapped = {mapping.get(branch, branch) for branch in memory["access"]}
+            branch = memory.get("location")
+            location = mapping.get(branch, branch) if branch else request.location_id
+            if not location and len(mapped) == 1:
+                location = next(iter(mapped))
+            if not location or location not in mapped or (request.location_id and request.location_id not in {branch, location}):
+                record("inventory_scope", "security", "block")
+                result = InventoryLookupResult(status="forbidden")
+            else:
+                result = lookup_inventory(request.model_copy(update={"location_id": location}), actor_role=state.get("actor_role"))
+                visible = [row for row in result.products if row.location_id == location]
+                if len(visible) != len(result.products):
+                    record("inventory_scope", "security", "drop")
+                    result = result.model_copy(update={"products": visible, "status": "success" if visible else "not_found"})
+        else:
+            result = lookup_inventory(request, actor_role=state.get("actor_role"))
     except Exception:
         logger.exception("Inventory tool failed")
         result = InventoryLookupResult(status="unavailable")
@@ -264,10 +304,11 @@ def lookup_inventory_tool(state: AgentState) -> AgentState:
 
 def _generate_manager(state: AgentState, live: dict, node: str) -> AgentState:
     memory = state["memory"]
-    response = response_with_memory(state["question"], state.get("context", []), live, memory)
+    safe_live = isolate_tools(live) if memory.get("guarded") else live
+    response = response_with_memory(state["question"], state.get("context", []), safe_live, memory)
     candidate = (
         validate_candidate(response.memory_proposal, state["question"], memory, live)
-        if response.memory_proposal else None
+        if response.memory_proposal and memory.get("proposals_enabled", True) else None
     )
     return {
         "answer": response.answer,

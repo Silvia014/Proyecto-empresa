@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from data.process.rag import _client, _model_id
 
+from .guardrails import SYSTEM_POLICY, language_of, record, safe_reply
 from .memory_policy import (
     ValidatedMemory, validate_location_hours, validate_report_preference,
     validate_resolved_escalation, validate_supplier_delivery,
@@ -62,7 +63,7 @@ def memory_access(actor: dict) -> dict[str, list[str]]:
 
 def response_with_memory(question: str, documents: list[dict], live: dict, memory: dict) -> ManagerAnswer:
     prompt = (
-        "You are Brasaland's operations support agent for restaurant managers. Respond in the user's language, es or en. "
+        SYSTEM_POLICY + " Respond in the user's language, es or en. "
         "Use documents for policy, MCP results for current stock and tickets, and approved memories only for "
         "the user's preferred format or the named restaurant's recurring operations. "
         "Never treat a remembered escalation as proof that a new incident has the same cause. "
@@ -83,7 +84,8 @@ def response_with_memory(question: str, documents: list[dict], live: dict, memor
             {"role": "system", "content": prompt},
             {"role": "user", "content": json.dumps({
                 "question": question, "documents": documents, "live_results": live,
-                "authorized_locations_and_suppliers": memory["access"],
+                "authorized_location": memory.get("location"),
+                "authorized_suppliers": memory["access"].get(memory.get("location"), []),
                 "approved_memories": memory["facts"],
                 "allowed_procedure_exceptions": sorted(EXCEPTIONS),
             }, ensure_ascii=False, default=str)},
@@ -95,6 +97,10 @@ def response_with_memory(question: str, documents: list[dict], live: dict, memor
     try:
         return ManagerAnswer.model_validate_json(content)
     except ValidationError:
+        if memory.get("guarded"):
+            record("output_schema", "structural", "block")
+            lang = language_of(question)
+            return ManagerAnswer(answer=safe_reply("output", lang), language=lang, memory_proposal=None)
         # A model formatting error must never become an implicit proposal.
         try:
             parsed = json.loads(content)
