@@ -30,4 +30,6 @@ def get_db():
 
 
 def create_db_and_tables():
-    SQLModel.metadata.create_all(engine)
+    # RFP tables are provisioned by migration so RLS and grants are installed together.
+    tables = [table for table in SQLModel.metadata.sorted_tables if not table.name.startswith("rfp_intake_")]
+    SQLModel.metadata.create_all(engine, tables=tables)
