@@ -6,6 +6,7 @@ const error = byId("rfp-error");
 const notice = byId("rfp-notice");
 const tickets = byId("rfp-tickets");
 const retry = byId("retry-intake");
+const proposal = byId("generate-proposal");
 const locationPath = "/api/rfp-intake/tickets";
 let selected = null;
 let generation = 0;
@@ -45,13 +46,33 @@ function render(ticket) {
     const label = `${ticket.status} · ${ticket.job_state}`;
     if (byId("ticket-status").textContent !== label) byId("ticket-status").textContent = label;
     byId("ticket-reason").textContent = ticket.reason || "";
-    retry.hidden = !(ticket.status === "discarded" || ["failed", "stalled"].includes(ticket.job_state));
+    const interrupted = ["failed", "stalled"].includes(ticket.job_state);
+    retry.hidden = !(ticket.status === "discarded" || (ticket.status === "analyzing" && interrupted));
+    const retryProposal = ["drafting", "under_evaluation"].includes(ticket.status) && interrupted;
+    proposal.hidden = ticket.status !== "intake_complete" && !retryProposal;
+    proposal.textContent = retryProposal ? "Retry proposal" : "Generate pricing proposal";
     const version = JSON.stringify([ticket.ticket_id, ticket.status, ticket.job_state, ticket.updated_at]);
     if (renderedVersion === version) return;
     renderedVersion = version;
     const results = byId("ticket-results");
     results.replaceChildren();
     if (!ticket.metadata || !ticket.handoff) return;
+    if (ticket.proposal_handoff) {
+        append(results, "h3", "Pricing proposal drafts");
+        if (ticket.proposal_handoff.ceo_approval === "required") {
+            append(results, "p", "Mariana Restrepo must approve the annual contract value before release.");
+        }
+        for (const section of ticket.proposal_handoff.sections) {
+            const panel = append(results, "details", "");
+            const review = section.status === "needs_human_review";
+            panel.open = review;
+            append(panel, "summary", `${section.department_id} · ${section.owner} · ${review ? "Provisional — human review required" : "Evaluation passed"}`);
+            const draft = append(panel, "p", section.draft_content);
+            draft.style.whiteSpace = "pre-wrap";
+            append(panel, "p", `Evaluation attempts: ${section.iteration}`);
+            if (review) append(panel, "p", section.evaluation_results.feedback_for_generator);
+        }
+    }
     append(results, "h3", "Request details");
     const names = { client_name: "Client", location: "Service location", service_type: "Service", scope: "Scope", deadline: "Deadline", budget_range: "Budget" };
     const meta = append(results, "dl", "");
@@ -127,6 +148,16 @@ retry.addEventListener("click", async () => {
         await reload();
     } catch (failure) { error.textContent = failure.message; }
     finally { retry.disabled = false; }
+});
+proposal.addEventListener("click", async () => {
+    const ticketId = selected;
+    if (!ticketId) return;
+    proposal.disabled = true;
+    try {
+        await request(`${locationPath}/${ticketId}/proposal`, { method: "POST" });
+        await reload();
+    } catch (failure) { error.textContent = failure.message; }
+    finally { proposal.disabled = false; }
 });
 byId("refresh-tickets").addEventListener("click", () => void reload());
 void reload();

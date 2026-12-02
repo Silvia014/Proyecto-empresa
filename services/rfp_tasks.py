@@ -41,3 +41,39 @@ def process_rfp(self, ticket_id, job_id):
             raise self.retry(exc=exc, countdown=30)
         if retry:
             raise self.retry(countdown=30)
+
+
+@celery_app.task(bind=True, name="services.rfp_tasks.draft_rfp_proposal", max_retries=36)
+def draft_rfp_proposal(self, ticket_id, job_id):
+    from data.pipelines.rfp_intake.proposal import run_proposal
+    from data.pipelines.rfp_intake.storage import proposal_inputs, save_proposal
+    from services.api.app.database import engine
+
+    try:
+        action, attempt = claim(engine, ticket_id, job_id, proposal=True)
+    except Exception as exc:
+        logger.exception("Could not claim proposal job ticket_id=%s", ticket_id)
+        raise self.retry(exc=exc, countdown=30)
+    if action == "leased":
+        raise self.retry(countdown=30)
+    if action == "ignore":
+        return
+
+    def checkpoint(status, updates):
+        save_proposal(engine, ticket_id, job_id, attempt, status, updates)
+
+    try:
+        metadata, handoff, saved = proposal_inputs(engine, ticket_id)
+        result = run_proposal(ticket_id, metadata, handoff, checkpoint, saved)
+        review = any(section["status"] == "needs_human_review" for section in result["sections"])
+        status = "needs_human_review" if review else "under_evaluation"
+        save_proposal(engine, ticket_id, job_id, attempt, status, {}, handoff=result)
+    except Exception:
+        logger.exception("Proposal processing interrupted ticket_id=%s", ticket_id)
+        try:
+            retry = finish(engine, ticket_id, job_id, attempt,
+                error="Proposal processing was interrupted. The last evaluated drafts remain available.", retry=True)
+        except Exception as exc:
+            raise self.retry(exc=exc, countdown=30)
+        if retry:
+            raise self.retry(countdown=30)
