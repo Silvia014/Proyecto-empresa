@@ -43,6 +43,7 @@ class RFPMetadata(SQLModel, table=True):
     ticket_id: str = Field(primary_key=True, foreign_key="rfp_intake_tickets.id")
     details: dict = Field(sa_column=Column(JSON, nullable=False))
     handoff: dict = Field(sa_column=Column(JSON, nullable=False))
+    proposal_handoff: dict | None = Field(default=None, sa_column=Column(JSON))
 
 
 class DepartmentSection(SQLModel, table=True):
@@ -51,6 +52,7 @@ class DepartmentSection(SQLModel, table=True):
     department_id: str = Field(primary_key=True)
     owner: str
     key_aspects: dict = Field(sa_column=Column(JSON, nullable=False))
+    draft_result: dict | None = Field(default=None, sa_column=Column(JSON))
 
 
 class IntakeAudit(SQLModel, table=True):
@@ -84,7 +86,7 @@ def fail_dispatch(db, ticket_id, job_id):
     # A publish acknowledgement may be lost after the worker already claimed the job.
     claim = db.exec(update(IntakeTicket).where(
         IntakeTicket.id == ticket_id, IntakeTicket.job_id == job_id, IntakeTicket.job_state == "queued",
-    ).values(job_state="failed", reason="The queue did not acknowledge the upload. Retry intake.", updated_at=now()))
+    ).values(job_state="failed", reason="The queue did not acknowledge the job. Retry from this ticket.", updated_at=now()))
     if claim.rowcount:
         audit(db, db.get(IntakeTicket, ticket_id), "dispatch_failed")
     db.commit()
@@ -109,16 +111,17 @@ def requeue(db, ticket_id):
     return ticket
 
 
-def claim(engine, ticket_id, job_id):
+def claim(engine, ticket_id, job_id, *, proposal=False):
+    statuses = {"drafting", "under_evaluation"} if proposal else {"analyzing"}
     with Session(engine) as db:
         ticket = db.exec(select(IntakeTicket).where(IntakeTicket.id == ticket_id).with_for_update()).first()
-        if not ticket or ticket.job_id != job_id or ticket.status != "analyzing" or ticket.job_state in {"complete", "failed"}:
+        if not ticket or ticket.job_id != job_id or ticket.status not in statuses or ticket.job_state in {"complete", "failed"}:
             return ("ignore", None)
         if ticket.job_state == "running" and display_job(ticket) != "stalled":
             return ("leased", None)
         if ticket.attempt >= MAX_ATTEMPTS:
             ticket.job_state = "failed"
-            ticket.reason = "Worker stopped during processing. Retry intake."
+            ticket.reason = "Worker stopped during processing. Retry this job."
             ticket.updated_at = now()
             audit(db, ticket, "attempts_exhausted", ticket.reason)
             db.commit()
@@ -157,3 +160,50 @@ def finish(engine, ticket_id, job_id, attempt, *, result=None, error=None, retry
         audit(db, ticket, ticket.status, ticket.reason)
         db.commit()
         return False
+
+
+def queue_proposal(db, ticket_id):
+    ticket = db.exec(select(IntakeTicket).where(IntakeTicket.id == ticket_id).with_for_update()).first()
+    if ticket is None:
+        raise LookupError(ticket_id)
+    ready = ticket.status == "intake_complete" and ticket.job_state == "complete"
+    retryable = ticket.status in {"drafting", "under_evaluation"} and display_job(ticket) in {"failed", "stalled"}
+    metadata = db.get(RFPMetadata, ticket_id)
+    if not (ticket.released and metadata and (ready or retryable)):
+        raise ValueError("This ticket does not have an available intake handoff.")
+    ticket.status = "drafting"
+    ticket.job_state = "queued"
+    ticket.job_id = str(uuid4())
+    ticket.attempt = 0
+    ticket.reason = None
+    ticket.updated_at = now()
+    audit(db, ticket, "proposal_queued")
+    db.commit()
+    db.refresh(ticket)
+    return ticket
+
+
+def proposal_inputs(engine, ticket_id):
+    with Session(engine) as db:
+        metadata = db.get(RFPMetadata, ticket_id)
+        sections = db.exec(select(DepartmentSection).where(DepartmentSection.ticket_id == ticket_id)).all()
+        return metadata.details, metadata.handoff, {
+            row.department_id: row.draft_result for row in sections if row.draft_result
+        }
+
+
+def save_proposal(engine, ticket_id, job_id, attempt, status, updates, handoff=None):
+    with Session(engine) as db:
+        ticket = db.exec(select(IntakeTicket).where(IntakeTicket.id == ticket_id).with_for_update()).first()
+        if not ticket or ticket.job_id != job_id or ticket.attempt != attempt or ticket.job_state != "running":
+            raise RuntimeError("The proposal job no longer owns this ticket.")
+        ticket.status = status
+        ticket.updated_at = now()
+        for department, result in updates.items():
+            db.get(DepartmentSection, (ticket_id, department)).draft_result = result
+        if handoff is not None:
+            db.get(RFPMetadata, ticket_id).proposal_handoff = handoff
+            ticket.job_state = "complete"
+            ticket.reason = None
+        audit(db, ticket, "proposal_handoff_ready" if handoff is not None else f"proposal_{status}")
+        db.commit()

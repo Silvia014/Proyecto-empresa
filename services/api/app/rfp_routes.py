@@ -9,9 +9,9 @@ from sqlmodel import Session, select
 
 from data.pipelines.rfp_intake.storage import (
     DepartmentSection, IntakeAudit, IntakeTicket, MAX_PDF_BYTES, RFPMetadata,
-    audit, display_job, fail_dispatch, requeue, stored_path,
+    audit, display_job, fail_dispatch, queue_proposal, requeue, stored_path,
 )
-from services.rfp_tasks import process_rfp
+from services.rfp_tasks import draft_rfp_proposal, process_rfp
 
 from .auth.supabase_dependencies import require_permission
 from .database import get_db
@@ -29,9 +29,9 @@ def summary(ticket):
     }
 
 
-def publish(db, ticket):
+def publish(db, ticket, task=process_rfp):
     try:
-        process_rfp.apply_async(
+        task.apply_async(
             args=(ticket.id, ticket.job_id), task_id=ticket.job_id, retry=False,
         )
     except Exception:
@@ -89,6 +89,7 @@ def get_ticket(ticket_id: UUID, actor=Depends(staff), db: Session = Depends(get_
         **summary(ticket), "metadata": metadata.details if metadata else None,
         "department_sections": [section.model_dump(exclude={"ticket_id"}) for section in sections],
         "handoff": metadata.handoff if metadata and ticket.released else None,
+        "proposal_handoff": metadata.proposal_handoff if metadata else None,
         "audit": [{"event": event.event, "detail": event.detail, "at": event.created_at} for event in events],
     }
 
@@ -102,4 +103,17 @@ def reprocess(ticket_id: UUID, actor=Depends(staff), db: Session = Depends(get_d
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     publish(db, ticket)
+    return summary(ticket)
+
+
+
+@router.post("/tickets/{ticket_id}/proposal", status_code=202)
+def start_proposal(ticket_id: UUID, actor=Depends(staff), db: Session = Depends(get_db)):
+    try:
+        ticket = queue_proposal(db, str(ticket_id))
+    except LookupError as exc:
+        raise HTTPException(404, "Ticket not found.") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    publish(db, ticket, draft_rfp_proposal)
     return summary(ticket)
