@@ -18,3 +18,5 @@ data/raw/telemetry_*.csv
 data/raw/.telemetry_*.tmp
 
 /.local/agent-memory.sqlite3*
+
+/data/raw/rfp-intake/

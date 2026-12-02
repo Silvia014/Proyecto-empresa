@@ -11,6 +11,7 @@ services:
     volumes:
       - ./services/api:/app/services/api
       - agent_memory:/app/.local
+      - rfp_uploads:/app/data/raw/rfp-intake
     restart: unless-stopped
     networks:
       - app-network
@@ -103,6 +104,8 @@ services:
     environment:
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
+    volumes:
+      - rfp_uploads:/app/data/raw/rfp-intake
     command:
       - celery
       - -A
@@ -120,6 +123,7 @@ networks:
   app-network:
     driver: bridge
 volumes:
+  rfp_uploads:
   agent_memory:
   qdrant_storage:
     driver: local

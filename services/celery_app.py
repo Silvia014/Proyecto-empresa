@@ -16,7 +16,7 @@ celery_app = Celery(
     "brasaland",
     broker=broker_url,
     backend=result_backend,
-    include=["services.tasks"],
+    include=["services.tasks", "services.rfp_tasks"],
 )
 celery_app.conf.update(
     task_serializer="json",
