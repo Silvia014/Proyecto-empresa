@@ -60,3 +60,7 @@ export const roleLabels: Record<StaffRole, string> = {
   chef: "Chef",
   staff: "Staff",
 };
+
+export function canOpenRfpIntake(role: StaffRole, email?: string): boolean {
+  return role === "superadmin" && email?.trim().toLowerCase() === SUPERADMIN_EMAIL;
+}

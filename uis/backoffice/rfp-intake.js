@@ -20,7 +20,7 @@ async function request(path, options = {}) {
     if (!data.session) throw new Error("Sign in to the ERP in this browser to access Marketing intake.");
     const response = await fetch(path, {
         ...options,
-        headers: { Authorization: `Bearer ${data.session.access_token}` },
+        headers: { Authorization: `Bearer ${data.session.access_token}`, ...options.headers },
         cache: "no-store",
     });
     const body = await response.json().catch(() => ({}));
@@ -40,6 +40,122 @@ function list(parent, values) {
     for (const value of values) append(element, "li", value);
 }
 
+async function reviewAction(path, input) {
+    await request(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+    });
+    await refresh();
+}
+
+function renderApproval(parent, ticket) {
+    if (!ticket.approval) return;
+    append(parent, "h3", "Department approvals");
+    for (const conflict of ticket.approval.conflicts) {
+        append(parent, "p", `${conflict.id} · ${conflict.arbiter} · ${conflict.action}`);
+    }
+    const rows = Object.values(ticket.approval.sections);
+    if (ticket.approval.ceo) rows.push(ticket.approval.ceo);
+    for (const row of rows) {
+        const panel = append(parent, "details", "");
+        append(panel, "summary", `${row.owner} · ${row.approval_status} · v${row.version}`);
+        append(panel, "p", row.content).style.whiteSpace = "pre-wrap";
+        if (row.approved_sections) {
+            for (const item of row.approved_sections) {
+                append(panel, "h4", item.department_id);
+                append(panel, "p", item.content);
+                append(panel, "pre", JSON.stringify(item.terms, null, 2));
+            }
+            if (row.intake_budget) append(panel, "p", row.intake_budget);
+        }
+        if (row.evaluation_results) {
+            const evaluation = row.evaluation_results;
+            append(panel, "p", `Legibility ${evaluation.readability.pass ? "passed" : "flagged"} · Relevance ${evaluation.relevance.pass ? "passed" : "flagged"} · Compliance ${evaluation.compliance.pass ? "passed" : "flagged"}`);
+            append(panel, "p", evaluation.feedback_for_generator);
+        }
+        if (row.terms?.setup_business_days != null) {
+            append(panel, "p", `Setup: ${row.terms.setup_business_days} business days`);
+        }
+        if (row.terms?.unit_price) {
+            const price = row.terms.unit_price;
+            append(panel, "p", `Per ${price.basis}: USD ${price.usd} / COP ${price.cop}`);
+        }
+        if (row.terms?.annual_usd) {
+            append(panel, "p", `Annual estimate: USD ${row.terms.annual_usd} / COP ${row.terms.annual_cop}`);
+        }
+        if (row.key_aspects?.open_questions?.length) list(panel, row.key_aspects.open_questions);
+        if (row.key_aspects?.evidence?.length) {
+            const evidence = append(panel, "details", "");
+            append(evidence, "summary", "Source excerpts");
+            list(evidence, row.key_aspects.evidence.map((entry) => `Page ${entry.page}: ${entry.quote}`));
+        }
+        if (row.decision) append(panel, "p", `${row.decision.approver} · ${row.decision.at} · ${row.decision.comment}`);
+        if (!ticket.assigned_departments.includes(row.department_id)) continue;
+        const path = `${locationPath}/${ticket.ticket_id}/approvals/${row.department_id}`;
+        if (row.approval_status === "pending") {
+            const comment = append(append(panel, "label", "Decision notes "), "textarea", "");
+            comment.maxLength = 1200;
+            const actions = { approve: "Approve", reject: "Reject" };
+            if (row.department_id !== "ceo") actions.request_changes = "Request changes";
+            for (const [action, label] of Object.entries(actions)) {
+                const button = append(panel, "button", label);
+                button.addEventListener("click", async () => {
+                    button.disabled = true;
+                    try { await reviewAction(`${path}/resume`, { action, version: row.version, comment: comment.value }); }
+                    catch (failure) { error.textContent = failure.message; }
+                    finally { button.disabled = false; }
+                });
+            }
+        } else if (row.department_id !== "ceo" && ["rejected", "request_changes"].includes(row.approval_status)) {
+            if (row.version >= 4) {
+                append(panel, "p", "Revision limit reached. Marketing must coordinate manual follow-up.");
+                continue;
+            }
+            const content = append(append(panel, "label", "Revised section "), "textarea", "");
+            content.value = row.content;
+            const inputs = {};
+            const fields = {
+                setup_business_days: "Setup in business days", annual_usd: "Annual estimate in USD",
+                annual_cop: "Annual estimate in COP", unit_usd: "Unit amount in USD",
+                unit_cop: "Unit amount in COP",
+            };
+            for (const [key, label] of Object.entries(fields)) {
+                inputs[key] = append(append(panel, "label", label), "input", "");
+                inputs[key].type = "number";
+                inputs[key].step = key === "setup_business_days" ? "1" : "0.01";
+                inputs[key].value = (key.startsWith("unit_") ? row.terms.unit_price?.[key.slice(5)] : row.terms[key]) ?? "";
+            }
+            const basis = append(append(panel, "label", "Unit basis "), "select", "");
+            for (const value of ["event", "cover"]) append(basis, "option", value).value = value;
+            basis.value = row.terms.unit_price?.basis ?? "event";
+            const save = append(panel, "button", "Evaluate revision");
+            save.addEventListener("click", async () => {
+                save.disabled = true;
+                try {
+                    const value = (key) => inputs[key].value || null;
+                    const terms = {
+                        setup_business_days: value("setup_business_days"),
+                        annual_usd: value("annual_usd"), annual_cop: value("annual_cop"),
+                        unit_price: value("unit_usd") || value("unit_cop") ? {
+                            basis: basis.value, usd: value("unit_usd"), cop: value("unit_cop"),
+                        } : null,
+                    };
+                    await reviewAction(`${path}/revision`, { version: row.version, content: content.value, terms });
+                } catch (failure) { error.textContent = failure.message; }
+                finally { save.disabled = false; }
+            });
+        }
+    }
+    if (ticket.approval.trace) {
+        const trace = append(parent, "details", "");
+        append(trace, "summary", "Approval trace");
+        for (const entry of ticket.approval.trace) {
+            append(trace, "p", `${entry.at} · ${entry.actor} · ${entry.node}`);
+        }
+    }
+}
+
 function render(ticket) {
     byId("ticket-detail").hidden = false;
     byId("ticket-title").textContent = ticket.filename;
@@ -47,15 +163,18 @@ function render(ticket) {
     if (byId("ticket-status").textContent !== label) byId("ticket-status").textContent = label;
     byId("ticket-reason").textContent = ticket.reason || "";
     const interrupted = ["failed", "stalled"].includes(ticket.job_state);
-    retry.hidden = !(ticket.status === "discarded" || (ticket.status === "analyzing" && interrupted));
+    retry.hidden = byId("upload-panel").hidden || !(ticket.status === "discarded" || (ticket.status === "analyzing" && interrupted));
     const retryProposal = ["drafting", "under_evaluation"].includes(ticket.status) && interrupted;
-    proposal.hidden = ticket.status !== "intake_complete" && !retryProposal;
+    proposal.hidden = byId("upload-panel").hidden || (ticket.status !== "intake_complete" && !retryProposal);
+    byId("begin-approval").hidden = !ticket.proposal_handoff || Boolean(ticket.approval);
+    byId("final-document").hidden = !ticket.final_document;
     proposal.textContent = retryProposal ? "Retry proposal" : "Generate pricing proposal";
     const version = JSON.stringify([ticket.ticket_id, ticket.status, ticket.job_state, ticket.updated_at]);
     if (renderedVersion === version) return;
     renderedVersion = version;
     const results = byId("ticket-results");
     results.replaceChildren();
+    renderApproval(results, ticket);
     if (!ticket.metadata || !ticket.handoff) return;
     if (ticket.proposal_handoff) {
         append(results, "h3", "Pricing proposal drafts");
@@ -111,6 +230,7 @@ async function refresh() {
         ticketId ? request(`${locationPath}/${ticketId}`) : null,
     ]);
     if (version !== generation) return;
+    byId("upload-panel").hidden = !data.can_upload;
     tickets.replaceChildren();
     for (const item of data.tickets) {
         const row = append(tickets, "li", "");
@@ -158,6 +278,24 @@ proposal.addEventListener("click", async () => {
         await reload();
     } catch (failure) { error.textContent = failure.message; }
     finally { proposal.disabled = false; }
+});
+byId("begin-approval").addEventListener("click", async () => {
+    try { await reviewAction(`${locationPath}/${selected}/approvals`, {}); }
+    catch (failure) { error.textContent = failure.message; }
+});
+byId("final-document").addEventListener("click", async () => {
+    const { data } = await client.auth.getSession();
+    try {
+        const response = await fetch(`${locationPath}/${selected}/final-document`, {
+            headers: { Authorization: `Bearer ${data.session.access_token}` },
+        });
+        if (!response.ok) throw new Error("The document download failed.");
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(await response.blob());
+        link.download = `brasaland-proposal-${selected}.md`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (failure) { error.textContent = failure.message; }
 });
 byId("refresh-tickets").addEventListener("click", () => void reload());
 void reload();

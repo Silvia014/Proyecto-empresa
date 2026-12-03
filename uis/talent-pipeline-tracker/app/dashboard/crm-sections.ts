@@ -95,6 +95,12 @@ const sectionDefinitions = [
     panelTitle: "Brasaland knowledge base", panelDescription: "Get a concise answer grounded in the company documents indexed for the ERP.",
     ctaLabel: "Ask the knowledge assistant", recordsTitle: "Knowledge assistant",
   },
+  {
+    slug: "rfp-intake", title: "RFP Intake", route: "/dashboard/rfp-intake",
+    navLabel: "Corporate proposals", description: "Upload requests for proposals and follow their approvals.",
+    panelTitle: "RFP Intake", panelDescription: "Open the proposals workspace to upload PDFs, review drafts, and download approved proposals.",
+    ctaLabel: "Open RFP Intake", recordsTitle: "Proposals",
+  },
 ].map((section) => ({ ...section, metrics: [], records: [] })) satisfies CrmSection[];
 
 export const crmSectionSlugs = sectionDefinitions.map((section) => section.slug);

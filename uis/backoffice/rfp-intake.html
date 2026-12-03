@@ -12,7 +12,7 @@
 <body>
   <header class="header"><div><h1>RFP intake</h1><p>Brasaland · Marketing</p></div><a href="./">Backoffice</a></header>
   <main class="container">
-    <section class="panel">
+    <section id="upload-panel" class="panel" hidden>
       <h2>Upload a request for proposal</h2>
       <p>Upload a text PDF up to 10 MiB. The intake ticket will update automatically.</p>
       <form id="rfp-upload">
@@ -34,6 +34,8 @@
       <p id="ticket-reason"></p>
       <button id="retry-intake" type="button" hidden>Reprocess ticket</button>
       <button id="generate-proposal" type="button" hidden>Generate pricing proposal</button>
+      <button id="begin-approval" type="button" hidden>Request approvals</button>
+      <button id="final-document" type="button" hidden>Download final proposal</button>
       <div id="ticket-results"></div>
     </section>
   </main>
