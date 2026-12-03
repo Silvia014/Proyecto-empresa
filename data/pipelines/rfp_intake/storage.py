@@ -207,3 +207,10 @@ def save_proposal(engine, ticket_id, job_id, attempt, status, updates, handoff=N
             ticket.reason = None
         audit(db, ticket, "proposal_handoff_ready" if handoff is not None else f"proposal_{status}")
         db.commit()
+
+
+class ApprovalRun(SQLModel, table=True):
+    __tablename__ = "rfp_intake_approval_runs"
+    ticket_id: str = Field(primary_key=True, foreign_key="rfp_intake_tickets.id")
+    state: dict = Field(sa_column=Column(JSON, nullable=False))
+    final_document: dict | None = Field(default=None, sa_column=Column(JSON))

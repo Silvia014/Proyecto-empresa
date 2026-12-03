@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from data.process.rag import _client, _model_id
 
 from .analysis import fold, readability
+from .terms import Terms
 
 MAX_ITERATIONS = 3
 FORMATS = {
@@ -39,6 +40,7 @@ SHORT_SETUP = r"\b(?:[0-9]|zero|one|two|three|four|five|six|seven|eight|nine|cer
 
 class Draft(BaseModel):
     content: str = Field(min_length=30, max_length=6000)
+    terms: Terms = Field(default_factory=Terms)
 
 
 class Relevance(BaseModel):
@@ -113,9 +115,11 @@ def generate_section(facts, previous=None, feedback=""):
         "and policy rules provided below. Use plain language in the language of the source. Address every "
         "applicable requirement, explicitly list open questions, and distinguish proposed terms from "
         "confirmed facts. Never invent prices, exchange rates, lead times or capacities. Revise the prior draft "
-        "using the evaluation feedback when supplied.",
+        "using the evaluation feedback when supplied. Return structured terms for any quantified commitments: "
+        "Operations unit price, Procurement unit ingredient cost, and Marketing annual estimate. "
+        "Only enter prices paired in COP and USD with the same basis. Use null for unknowns.",
         {**facts, "rules": RULES, "previous_draft": previous, "feedback_for_generator": feedback},
-    ).content
+    )
 
 
 def evaluate_readability(draft):
@@ -159,7 +163,7 @@ def evaluate_compliance(draft, facts):
         judged = ask_model(Compliance,
             "Check the Brasaland policy rules against the draft. Report only violations using the supplied "
             "rule IDs and quote the offending statement or identify the omission. Proposal-wide pillars, validity "
-            "and CEO notice are Marketing's responsibility. Also flag unsupported financial and operational facts.",
+            "and CEO notice are Marketing's responsibility. Also flag unsupported financial and operational facts, including discrepancies between structured proposed terms and the draft.",
             {**facts, "draft": draft, "rules": RULES})
         for item in judged.violations:
             if item.rule_id not in RULES:
@@ -200,13 +204,15 @@ def run_proposal(ticket_id, metadata, handoff, checkpoint, saved=None):
                     results.get(key, {}).get("evaluation_results", {}).get("feedback_for_generator", ""))
                 for key in active
             }
-            drafts = {key: future.result() for key, future in drafts.items()}
+            generated = {key: future.result() for key, future in drafts.items()}
+            drafts = {key: draft.content for key, draft in generated.items()}
             checkpoint("under_evaluation", {})
             evaluations = {
                 key: (
                     executor.submit(evaluate_readability, draft),
                     executor.submit(evaluate_relevance, draft, sections[key]),
-                    executor.submit(evaluate_compliance, draft, sections[key]),
+                    executor.submit(evaluate_compliance, draft, {**sections[key],
+                        "proposed_terms": generated[key].terms.model_dump(mode="json")}),
                 )
                 for key, draft in drafts.items()
             }
@@ -223,6 +229,7 @@ def run_proposal(ticket_id, metadata, handoff, checkpoint, saved=None):
                 )
                 updates[key] = {
                     "draft_content": drafts[key], "evaluation_results": evaluation.model_dump(),
+                    "terms": generated[key].terms.model_dump(mode="json"),
                     "iteration": iteration, "status": "evaluated" if passed else (
                         "needs_human_review" if iteration == MAX_ITERATIONS else "revising"
                     ),

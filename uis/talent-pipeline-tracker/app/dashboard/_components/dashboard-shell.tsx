@@ -14,7 +14,8 @@ import LocationsWorkspace from "./locations-workspace";
 import InventoryWorkspace from "./inventory-workspace";
 import PayrollRotaWorkspace from "../hr/PayrollRotaWorkspace";
 import KnowledgeAssistant from "./knowledge-assistant";
-import { canAccess, roleLabels, type StaffPermission, type StaffRole } from "@/lib/staff-access";
+import { erpStaffRequest } from "@/lib/erp-staff-request";
+import { canAccess, canOpenRfpIntake, roleLabels, type StaffPermission, type StaffRole } from "@/lib/staff-access";
 import {
   crmSectionSlugs,
   getCrmSectionBySlug,
@@ -92,9 +93,26 @@ export default function DashboardShell({
     loadDashboardContext();
   }, [router, supabase]);
 
-  const sections = useMemo(() => getCrmSections(locations).filter((section) =>
-    user ? (section.slug === "inventory" && user.role === "staff") || canAccess(user.role, (section.slug === "online-orders" ? "orders" : section.slug) as StaffPermission) : false
-  ), [locations, user]);
+  const [rfpError, setRfpError] = useState("");
+  const [openingRfp, setOpeningRfp] = useState(false);
+  const sections = useMemo(() => getCrmSections(locations).filter((section) => {
+    if (!user) return false;
+    if (section.slug === "rfp-intake") return canOpenRfpIntake(user.role, user.email);
+    return (section.slug === "inventory" && user.role === "staff") ||
+      canAccess(user.role, (section.slug === "online-orders" ? "orders" : section.slug) as StaffPermission);
+  }), [locations, user]);
+
+  async function openRfpIntake() {
+    setRfpError("");
+    setOpeningRfp(true);
+    try {
+      const { url } = await erpStaffRequest<{ url: string }>("/api/staff/rfp-intake");
+      window.location.assign(url);
+    } catch (failure) {
+      setRfpError(failure instanceof Error ? failure.message : "Could not open RFP Intake.");
+      setOpeningRfp(false);
+    }
+  }
   const activeSection =
     getCrmSectionBySlug(initialSectionSlug, locations) && sections.some((section) => section.slug === initialSectionSlug)
       ? getCrmSectionBySlug(initialSectionSlug, locations)!
@@ -297,18 +315,29 @@ export default function DashboardShell({
                 </div>
 
                 <div className="flex flex-col gap-3 sm:flex-row lg:flex-col lg:items-stretch">
+                  {activeSection.slug === "rfp-intake" ? (
+                    <>
+                      <button type="button" onClick={openRfpIntake} disabled={openingRfp}
+                        className="rounded-xl bg-[#5a1f2b] px-5 py-3 text-sm font-medium text-white hover:bg-[#4a1a28] disabled:opacity-60">
+                        {openingRfp ? "Opening RFP Intake…" : activeSection.ctaLabel}
+                      </button>
+                      {rfpError && <p role="alert" className="text-sm text-red-700">{rfpError}</p>}
+                    </>
+                  ) : (
                   <Link
                     href={activeSection.slug === "dashboard" ? "/dashboard/business-intelligence" : activeSection.slug === "candidates" ? `${activeSection.route}#staff-requirements` : activeSection.route}
                     className="rounded-xl bg-[#5a1f2b] px-5 py-3 text-center text-sm font-medium text-white transition hover:bg-[#4a1a28] sm:flex-1 lg:flex-none"
                   >
                     {activeSection.ctaLabel}
                   </Link>
+                  )}
+
 
                 </div>
               </div>
             </section>
 
-            {activeSection?.slug === "dashboard" ? null :
+            {["dashboard", "rfp-intake"].includes(activeSection.slug) ? null :
              activeSection?.slug === "suppliers" ? <SuppliersWorkspace /> :
              activeSection?.slug === "customers" ? <CustomersWorkspace /> :
              activeSection?.slug === "locations" ? <LocationsWorkspace locations={locations} /> :

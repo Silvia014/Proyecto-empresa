@@ -25,7 +25,7 @@ def test_generator_receives_department_evidence_and_feedback(monkeypatch):
          "key_aspects": {"evidence": [{"page": 2}]}},
         "Previous draft", "Confirm supplier lead time.",
     )
-    assert "ingredient costs" in result
+    assert "ingredient costs" in result.content
 
 
 def test_setup_in_five_days_fails_briefing_rule():
@@ -61,8 +61,8 @@ def test_review_loop_persists_last_attempt_and_handoff(tmp_path, monkeypatch, ch
         if previous:
             assert "10 business days" in feedback
         if previous and changes_pass:
-            return "Set up in 10 business days. Felipe will verify staffing availability before accepting the dates."
-        return "We guarantee setup in five business days."
+            return proposal.Draft(content="Set up in 10 business days. Felipe will verify staffing availability before accepting the dates.")
+        return proposal.Draft(content="We guarantee setup in five business days.")
 
     def ask(schema, instruction, facts):
         if schema is proposal.Relevance:
@@ -126,13 +126,14 @@ def test_api_queues_existing_ticket_and_worker_publishes_review(tmp_path, monkey
         db.add(DepartmentSection(ticket_id=ticket_id, **workstream))
         db.commit()
 
-    monkeypatch.setattr(proposal, "generate_section", lambda *args: "We guarantee setup in five business days.")
+    monkeypatch.setattr(proposal, "generate_section", lambda *args: proposal.Draft(content="We guarantee setup in five business days."))
     monkeypatch.setattr(proposal, "ask_model", lambda schema, *_: schema(missing_aspects=[]))
     messages = []
     monkeypatch.setattr(rfp_routes.draft_rfp_proposal, "apply_async", lambda **message: messages.append(message))
     app = FastAPI()
     app.include_router(rfp_routes.router)
     app.dependency_overrides[rfp_routes.staff] = lambda: {"id": "marketing"}
+    app.dependency_overrides[rfp_routes.review_access] = lambda: {"id": "marketing", "role": "marketing"}
     client = TestClient(app)
     url = f"/api/rfp-intake/tickets/{ticket_id}"
 
