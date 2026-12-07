@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { erpStaffRequest } from "@/lib/erp-staff-request";
 import { createClient } from "@/lib/supabase/client";
 
 type Customer = {
@@ -13,7 +14,9 @@ type Customer = {
 };
 const panel = "rounded-3xl border border-[#eadfce] bg-white p-5 shadow-sm sm:p-7";
 
-export default function CustomersWorkspace() {
+export default function CustomersWorkspace({ canArchive }: { canArchive: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [rows, setRows] = useState<Customer[]>([]);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState("");
@@ -45,9 +48,34 @@ export default function CustomersWorkspace() {
     {loading && <p className="mt-4 text-sm text-gray-500">Loading customer profiles…</p>}
     {!loading && !error && !filtered.length && <p className="mt-4 rounded-xl bg-[#fdfaf5] p-4 text-sm text-gray-600">No customer records found in the connected database.</p>}
     <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(250px,.8fr)_minmax(0,1.2fr)]">
-      <div className="max-h-[640px] space-y-2 overflow-auto">{filtered.map((item) => <button type="button" key={item.id} onClick={() => setSelected(item.id)} className={`w-full rounded-xl border p-4 text-left ${selected === item.id ? "border-[#5a1f2b] bg-[#f8f0e8]" : "border-[#eadfce] bg-white"}`}><span className="block font-semibold text-[#5a1f2b]">{item.name || "Unnamed customer"}</span><span className="mt-1 block text-sm text-gray-600">{item.email || "No email"}</span><span className="mt-2 block text-xs text-gray-500">{item.brasapoints} Brasapoints · {item.orders.length} orders</span></button>)}</div>
-      {active ? <article className="rounded-2xl bg-[#fdfaf5] p-5"><h5 className="text-xl font-semibold text-[#5a1f2b]">{active.name}</h5><p className="mt-2 text-sm text-gray-700">{active.email || "No email"} · {active.phone || "No phone"}</p><p className="text-sm text-gray-700">{[active.city, active.country].filter(Boolean).join(", ") || "Location not provided"}</p><p className="mt-3 text-sm"><strong>Brasapoints:</strong> {active.brasapoints}</p><p className="mt-2 text-sm"><strong>Preferences:</strong> {active.preferences || "No preferences saved"}</p>
-        <h6 className="mt-5 font-semibold text-gray-900">Order history</h6><div className="mt-2 space-y-2">{active.orders.length ? active.orders.map((order) => <div key={order.id} className="rounded-lg bg-white p-3 text-sm"><strong>{new Date(order.createdAt).toLocaleDateString()}</strong> · {order.currency} {Number(order.total).toFixed(2)} · {order.status} · {order.paymentStatus}</div>) : <p className="text-sm text-gray-500">No orders linked to this profile.</p>}</div>
+      <div className="max-h-[640px] space-y-2 overflow-auto">{filtered.map((item) => <button type="button" key={item.id} onClick={() => { setSelected(item.id); setEditing(false); }} className={`w-full rounded-xl border p-4 text-left ${selected === item.id ? "border-[#5a1f2b] bg-[#f8f0e8]" : "border-[#eadfce] bg-white"}`}><span className="block font-semibold text-[#5a1f2b]">{item.name || "Unnamed customer"}</span><span className="mt-1 block text-sm text-gray-600">{item.email || "No email"}</span><span className="mt-2 block text-xs text-gray-500">{item.brasapoints} Brasapoints · {item.orders.length} orders</span></button>)}</div>
+      {active ? <article className="rounded-2xl bg-[#fdfaf5] p-5"><h5 className="text-xl font-semibold text-[#5a1f2b]">{active.name}</h5><p className="mt-2 text-sm text-gray-700">{active.email || "No email"} · {active.phone || "No phone"}</p><p className="text-sm text-gray-700">{[active.city, active.country].filter(Boolean).join(", ") || "Location not provided"}</p><p className="mt-3 text-sm text-gray-700"><strong>Brasapoints:</strong> {active.brasapoints}</p><p className="mt-2 text-sm text-gray-700"><strong>Preferences:</strong> {active.preferences || "No preferences saved"}</p>
+        <div className="mt-3 flex gap-3 text-sm text-[#5a1f2b]">
+          <button type="button" onClick={() => setEditing(!editing)}>{editing ? "Cancel edit" : "Edit customer"}</button>
+          {canArchive && <button type="button" disabled={saving} onClick={async () => {
+            if (!window.confirm("Archive this customer from the ERP directory? Order and reservation history will be retained.")) return;
+            setSaving(true);
+            try {
+              await erpStaffRequest(`/api/staff/customers/${encodeURIComponent(active.id)}`, "DELETE");
+              setSelected(""); setEditing(false); await load();
+            } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not archive customer."); }
+            finally { setSaving(false); }
+          }}>Archive customer</button>}
+        </div>
+        {editing && <form className="mt-3 grid gap-2 text-sm text-gray-700" onSubmit={async (event) => {
+          event.preventDefault();
+          const fields = Object.fromEntries(new FormData(event.currentTarget));
+          setSaving(true);
+          try {
+            await erpStaffRequest(`/api/staff/customers/${encodeURIComponent(active.id)}`, "PATCH", fields);
+            setEditing(false); await load();
+          } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not update customer."); }
+          finally { setSaving(false); }
+        }}>
+          {(["name", "email", "phone", "city", "country", "preferences"] as const).map((field) => <label key={field} className="capitalize">{field}<input className="block w-full rounded border bg-white p-2 text-gray-900" name={field} type={field === "email" ? "email" : "text"} defaultValue={active[field] ?? ""} required={field === "name"} maxLength={field === "preferences" ? 2000 : 254} /></label>)}
+          <button type="submit" disabled={saving} className="rounded bg-[#5a1f2b] p-2 text-white">Save customer</button>
+        </form>}
+        <h6 className="mt-5 font-semibold text-gray-900">Order history</h6><div className="mt-2 space-y-2">{active.orders.length ? active.orders.map((order) => <div key={order.id} className="rounded-lg bg-white p-3 text-sm text-gray-700"><strong>{new Date(order.createdAt).toLocaleDateString()}</strong> · {order.currency} {Number(order.total).toFixed(2)} · {order.status} · {order.paymentStatus}</div>) : <p className="text-sm text-gray-500">No orders linked to this profile.</p>}</div>
         <h6 className="mt-5 font-semibold text-gray-900">Reservations and order feedback</h6>{active.reservations.map((r) => <p key={r.id} className="mt-2 text-sm text-gray-700">{r.reservation_date} · {String(r.reservation_time).slice(0, 5)} · {r.party_size} guests · {r.status}</p>)}{active.feedback.map((f) => <p key={f.id} className="mt-2 rounded-lg bg-white p-3 text-sm text-gray-700">Value for money: {f.value_for_money_rating}/5{f.comment ? ` · ${f.comment}` : ""}</p>)}{!active.reservations.length && !active.feedback.length && <p className="mt-2 text-sm text-gray-500">No reservations or order feedback linked to this profile.</p>}
         <h6 className="mt-5 font-semibold text-gray-900">Suggestions and complaints</h6>{active.messages?.length ? <div className="mt-2 space-y-2">{active.messages.map((message) => <article key={message.id} className="rounded-lg border border-[#eadfce] bg-white p-3"><div className="flex flex-wrap justify-between gap-2 text-xs font-semibold uppercase tracking-wide text-[#5a1f2b]"><span>{message.category === "complaint" ? "Complaint" : "Suggestion"} · {message.status}</span><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleString()}</time></div><p className="mt-2 whitespace-pre-wrap text-sm text-gray-700">{message.message}</p></article>)}</div> : <p className="mt-2 text-sm text-gray-500">No suggestions or complaints linked to this profile.</p>}</article> : <p className="rounded-2xl bg-[#fdfaf5] p-5 text-sm text-gray-600">Select a customer to view their account history and preferences.</p>}
     </div>

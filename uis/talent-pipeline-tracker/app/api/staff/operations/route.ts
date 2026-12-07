@@ -16,13 +16,14 @@ export async function GET(request: Request) {
   const canReadStaffReports = ["admin", "superadmin", "manager_hr"].includes(actor.role);
   let issueQuery = service.from("erp_operations_issues").select("id,kind,location_id,subject,details,created_at").order("created_at", { ascending: false }).limit(100);
   if (location) issueQuery = issueQuery.eq("location_id", location);
-  if (!canReadStaffReports) issueQuery = issueQuery.neq("kind", "staff");
+  if (!canReadStaffReports) issueQuery = issueQuery.or(`kind.neq.staff,reported_by.eq.${actor.user.id}`);
+  if (!manage) issueQuery = issueQuery.eq("reported_by", actor.user.id);
   let recipesQuery = service.from("erp_kitchen_recipes").select("*").order("name");
   if (location) recipesQuery = recipesQuery.eq("location_id", location);
   const results = await Promise.all([
     recipesQuery,
     service.from("Location").select("id,name,city").order("name"),
-    manage ? issueQuery : Promise.resolve({ data: [], error: null }),
+    issueQuery,
   ]);
   const [recipes, locations, issues] = results;
   if (recipes.error || locations.error || issues.error) {

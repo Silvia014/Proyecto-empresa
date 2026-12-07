@@ -136,12 +136,12 @@ export default function ProfilePage() {
             My Profile
           </h1>
 
-          <p className="mt-2 text-sm text-gray-600">
+          <p className="mt-2 text-sm text-gray-900">
             Manage your CRM profile information.
           </p>
 
           {email && (
-            <p className="mt-3 break-all text-sm text-gray-500">
+            <p className="mt-3 break-all text-sm text-gray-900">
               Signed in as {email}
             </p>
           )}
@@ -167,7 +167,7 @@ export default function ProfilePage() {
             <div>
               <label
                 htmlFor="name"
-                className="mb-2 block text-sm font-medium text-gray-700"
+                className="mb-2 block text-sm font-medium text-gray-900"
               >
                 Name
               </label>
@@ -178,14 +178,14 @@ export default function ProfilePage() {
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 required
-                className="w-full rounded-lg border border-gray-300 px-4 py-3 outline-none focus:border-[#5a1f2b]"
+                className="w-full rounded-lg border border-gray-300 bg-white text-gray-900 px-4 py-3 outline-none focus:border-[#5a1f2b]"
               />
             </div>
 
             <div>
               <label
                 htmlFor="phone"
-                className="mb-2 block text-sm font-medium text-gray-700"
+                className="mb-2 block text-sm font-medium text-gray-900"
               >
                 Phone
               </label>
@@ -196,14 +196,14 @@ export default function ProfilePage() {
                 value={phone}
                 onChange={(event) => setPhone(event.target.value)}
                 required
-                className="w-full rounded-lg border border-gray-300 px-4 py-3 outline-none focus:border-[#5a1f2b]"
+                className="w-full rounded-lg border border-gray-300 bg-white text-gray-900 px-4 py-3 outline-none focus:border-[#5a1f2b]"
               />
             </div>
 
             <div>
               <label
                 htmlFor="address"
-                className="mb-2 block text-sm font-medium text-gray-700"
+                className="mb-2 block text-sm font-medium text-gray-900"
               >
                 Address
               </label>
@@ -214,7 +214,7 @@ export default function ProfilePage() {
                 onChange={(event) => setAddress(event.target.value)}
                 required
                 rows={4}
-                className="w-full rounded-lg border border-gray-300 px-4 py-3 outline-none focus:border-[#5a1f2b]"
+                className="w-full rounded-lg border border-gray-300 bg-white text-gray-900 px-4 py-3 outline-none focus:border-[#5a1f2b]"
               />
             </div>
 

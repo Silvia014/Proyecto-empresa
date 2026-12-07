@@ -34,6 +34,7 @@ export async function GET(request: Request) {
       .order("created_at", { ascending: false }).limit(50) : Promise.resolve(emptyResult),
     includeCandidates ? supabase.from("candidate_applications")
       .select("id, full_name, email, phone, position, experience_years, cv_path, cv_filename, status, created_at")
+      .is("archived_at", null)
       .order("created_at", { ascending: false }).limit(50) : Promise.resolve(emptyResult),
     includeMembers ? supabase.from("BrasapointsAccount")
       .select('balance, createdAt, Customer!inner(id, name, email)')

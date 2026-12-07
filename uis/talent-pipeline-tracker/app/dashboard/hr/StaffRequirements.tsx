@@ -142,8 +142,14 @@ export default function StaffRequirements({ locations }: { locations: LocationSu
       if (!response.ok) throw new Error(result.error || "Could not save this calendar entry.");
       setMessage(editingId ? "Calendar entry updated." : "Calendar entry added.");
       setEditingId(null);
-      setForm(emptyForm(selectedDate));
-      await loadEvents();
+      const savedDate = result.event?.start_date || form.start_date;
+      setSelectedDate(savedDate);
+      setForm(emptyForm(savedDate));
+      if (savedDate.slice(0, 7) !== monthKey) {
+        setCursor(new Date(savedDate + "T12:00:00"));
+      } else {
+        await loadEvents();
+      }
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Could not save this calendar entry.");
     } finally {
