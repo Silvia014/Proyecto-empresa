@@ -15,6 +15,10 @@
   let token = "";
   let candidates = [];
   let actionError = "";
+  const undo = document.createElement("button");
+  undo.type = "button";
+  undo.hidden = true;
+  description.after(undo);
 
   const language = () => document.documentElement.lang === "en" ? "en" : "es";
   const text = (es, en) => language() === "en" ? en : es;
@@ -25,9 +29,9 @@
     state?.classList.remove("hidden");
   }
 
-  function populateStatuses(items) {
+  function populateStatuses() {
     const current = statusFilter.value;
-    const statuses = [...new Set(items.map((item) => item.status).filter(Boolean))].sort();
+    const statuses = ["RECEIVED", "IN_PROGRESS", "SELECTED", "DISCARDED"];
     statusFilter.innerHTML = `<option value="">${text("Todos los estados", "All statuses")}</option>`;
     statuses.forEach((value) => {
       const option = document.createElement("option");
@@ -43,8 +47,8 @@
     const needle = search.value.trim().toLowerCase();
     const selectedStatus = statusFilter.value;
     const filtered = candidates.filter((item) => {
-      const matchesSearch = !needle || `${item.name} ${item.email}`.toLowerCase().includes(needle);
-      return matchesSearch && (!selectedStatus || item.status === selectedStatus);
+      const matchesSearch = !needle || `${item.name} ${item.email} ${String(item.status).replaceAll("_", " ")}`.toLowerCase().includes(needle);
+      return matchesSearch && (!selectedStatus || String(item.status).toUpperCase() === selectedStatus);
     });
 
     count.textContent = text(`${filtered.length} candidaturas`, `${filtered.length} applications`);
@@ -77,12 +81,25 @@
   }
 
   async function deleteCandidate(id) {
-    if (!window.confirm(text("¿Eliminar permanentemente la candidatura y su CV?", "Permanently delete this application and its CV?"))) return;
+    if (!window.confirm(text("¿Archivar esta candidatura?", "Archive this application?"))) return;
     try {
       const response = await fetch(`/api/staff/candidates/${encodeURIComponent(id)}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || text("No se pudo eliminar la candidatura.", "Could not delete application."));
-      candidates = candidates.filter((candidate) => candidate.id !== id); actionError = ""; render();
+      candidates = candidates.filter((candidate) => candidate.id !== id); actionError = "";
+      undo.textContent = text("Deshacer archivo", "Undo archive");
+      undo.hidden = false;
+      undo.onclick = async () => {
+        undo.disabled = true;
+        try {
+          const restored = await fetch(`/api/staff/candidates/${encodeURIComponent(id)}`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+          if (!restored.ok) throw new Error(text("No se pudo restaurar la candidatura.", "Could not restore the application."));
+          undo.hidden = true;
+          await load();
+        } catch (error) { actionError = error.message; render(); }
+        finally { undo.disabled = false; }
+      };
+      render();
     } catch (error) { actionError = error instanceof Error ? error.message : text("No se pudo eliminar la candidatura.", "Could not delete application."); render(); }
   }
 
@@ -98,7 +115,7 @@
       if (!response.ok) throw new Error(result.error || text("No se pudieron cargar las candidaturas.", "Could not load applications."));
       candidates = result.candidates || [];
       actionError = "";
-      populateStatuses(candidates);
+      populateStatuses();
       render();
     } catch (error) {
       errorMessage.textContent = error instanceof Error ? error.message : text("Error al cargar candidaturas.", "Could not load applications.");

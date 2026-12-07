@@ -22,6 +22,16 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  return save(request);
+}
+
+export async function PATCH(request: Request) {
+  const id = new URL(request.url).searchParams.get("id");
+  if (!id) return NextResponse.json({ error: "Choose a record to edit." }, { status: 400 });
+  return save(request, id);
+}
+
+async function save(request: Request, id?: string) {
   const actor = await authorize(request);
   if (actor instanceof NextResponse) return actor;
   const body = await request.json().catch(() => null) as Record<string, unknown> | null;
@@ -39,10 +49,16 @@ export async function POST(request: Request) {
     const { data: location, error } = await actor.service.from("Location").select("id").eq("id", locationId).maybeSingle();
     if (error || !location) return NextResponse.json({ error: "Choose a valid restaurant location." }, { status: 400 });
   }
-  const { data, error } = await actor.service.from("hr_rota_shifts").insert({ employee_name: name, employee_email: email || null, shift_date: date, start_time: start, end_time: end, location_id: locationId || null, role: role || null, notes: notes || null, created_by: actor.user.id }).select("id, employee_name, employee_email, location_id, shift_date, start_time, end_time, role, notes").single();
+  const values = { employee_name: name, employee_email: email || null, shift_date: date, start_time: start, end_time: end, location_id: locationId || null, role: role || null, notes: notes || null };
+  const table = actor.service.from("hr_rota_shifts");
+  const query = id
+    ? table.update({ ...values, updated_at: new Date().toISOString() }).eq("id", id)
+    : table.insert({ ...values, created_by: actor.user.id });
+  const { data, error } = await query.select("id, employee_name, employee_email, location_id, shift_date, start_time, end_time, role, notes").maybeSingle();
   if (error) {
     console.error("HR rota insert failed:", error.message);
     return NextResponse.json({ error: "Could not save the shift. Apply the HR payroll and rota migration." }, { status: 503 });
   }
-  return NextResponse.json({ shift: data }, { status: 201 });
+  if (!data) return NextResponse.json({ error: "Record not found." }, { status: 404 });
+  return NextResponse.json({ shift: data }, { status: id ? 200 : 201 });
 }

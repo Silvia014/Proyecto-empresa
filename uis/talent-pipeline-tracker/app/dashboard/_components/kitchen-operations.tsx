@@ -70,13 +70,13 @@ export default function KitchenOperations({ view, stock, prices, location, canEd
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
-    void save({ action: "issue", kind: kind === "quality" ? "food_quality" : values.get("kind"), locationId: values.get("location"), subject: values.get("subject"), details: values.get("details") }).then((saved) => { if (saved) form.reset(); });
+    void save({ action: "issue", kind: kind === "quality" ? "food_quality" : values.get("kind"), locationId: kind === "quality" ? location : (location || values.get("location")), subject: values.get("subject"), details: values.get("details") }).then((saved) => { if (saved) form.reset(); });
   }}>
-    <label>Restaurant<select className={input} name="location" required defaultValue={location}><option value="">Select a restaurant</option>{data?.locations.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
+    {kind === "quality" && !location && <p className="text-gray-700">Choose a restaurant in the filter above before reporting an issue.</p>}{kind === "other" && !location && <label>Restaurant<select className={input} name="location" required defaultValue={location}><option value="">Select a restaurant</option>{data?.locations.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label>}
     {kind === "other" && <label>Type<select className={input} name="kind"><option value="supplier">Supplier</option><option value="staff">Staff</option></select></label>}
     <label>Subject<input className={input} name="subject" required maxLength={160} /></label>
     <label className="md:col-span-2">Details<textarea className={input} name="details" rows={3} required maxLength={6000} /></label>
-    <button className={button} disabled={busy || !data}>Report issue</button>
+    <button className={button} disabled={busy || (kind === "quality" && !location)}>Report issue</button>
   </form>;
   return <div className="mt-5 space-y-5 text-sm text-gray-900">
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-800">{error}</p>}

@@ -12,7 +12,7 @@ export async function GET(request: Request) {
   const limit = Math.min(Math.max(Number(new URL(request.url).searchParams.get("limit") || 250), 1), 500);
   const { data: customers, error } = await actor.service.from("Customer")
     .select("id, name, email, phone, country, city, preferences, createdAt")
-    .order("createdAt", { ascending: false }).limit(limit);
+    .is("erp_archived_at", null).order("createdAt", { ascending: false }).limit(limit);
   if (error) {
     console.error("Customer workspace query failed:", error.message);
     return NextResponse.json({ error: "Unable to load customers from the ERP Customer table." }, { status: 503 });

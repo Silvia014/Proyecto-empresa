@@ -70,15 +70,13 @@ export default function DashboardShell({
         }
         setUser({ email: staff.email, role: staff.role, displayName: staff.displayName });
 
-        const { data: locationData, error: locationError } = await supabase
-          .from("Location")
-          .select("id, name, city, country");
-
-        if (locationError) {
-          throw locationError;
-        }
-
-        setLocations(locationData ?? []);
+        const locationsResponse = await fetch("/api/staff/locations", {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: "no-store",
+        });
+        if (!locationsResponse.ok) throw new Error("Could not load restaurant locations.");
+        const { locations } = await locationsResponse.json();
+        setLocations(locations ?? []);
       } catch (err) {
         console.error("Dashboard error:", err);
         setError(
@@ -310,9 +308,9 @@ export default function DashboardShell({
 
             {activeSection?.slug === "dashboard" ? null :
              activeSection?.slug === "suppliers" ? <SuppliersWorkspace /> :
-             activeSection?.slug === "customers" ? <CustomersWorkspace /> :
+             activeSection?.slug === "customers" ? <CustomersWorkspace canArchive={["admin", "superadmin"].includes(user.role)} /> :
              activeSection?.slug === "locations" ? <LocationsWorkspace locations={locations} /> :
-             activeSection?.slug === "inventory" ? <InventoryWorkspace role={user.role} /> :
+             activeSection?.slug === "inventory" ? <InventoryWorkspace role={user.role} restaurants={locations} /> :
              activeSection?.slug === "orders" ? <OrdersWorkspace /> :
              activeSection?.slug === "brasapuntos" ? <IntakeHub view="members" /> :
              activeSection?.slug === "knowledge" ? <KnowledgeAssistant embedded /> :
