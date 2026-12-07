@@ -307,7 +307,7 @@ export default function DashboardShell({
             </section>
 
             {activeSection?.slug === "dashboard" ? null :
-             activeSection?.slug === "suppliers" ? <SuppliersWorkspace /> :
+             activeSection?.slug === "suppliers" ? <SuppliersWorkspace canManage={["admin", "superadmin"].includes(user.role)} /> :
              activeSection?.slug === "customers" ? <CustomersWorkspace canArchive={["admin", "superadmin"].includes(user.role)} /> :
              activeSection?.slug === "locations" ? <LocationsWorkspace locations={locations} /> :
              activeSection?.slug === "inventory" ? <InventoryWorkspace role={user.role} restaurants={locations} /> :

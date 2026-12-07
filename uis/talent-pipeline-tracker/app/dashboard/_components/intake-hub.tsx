@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 type IntakeData = {
+  hasMoreOrders?: boolean;
   reservations: Array<{
     id: string; first_name: string; last_name: string; email: string; phone: string;
     city: string; country: string; party_size: number; reservation_date: string;
@@ -31,6 +32,8 @@ const showDate = (value: string) => new Date(value).toLocaleString(undefined, { 
 type IntakeView = "all" | "reservations" | "orders" | "candidates" | "members";
 
 export default function IntakeHub({ view = "all" }: { view?: IntakeView }) {
+  const [orderPage, setOrderPage] = useState(1);
+  const [orderQueue, setOrderQueue] = useState("open");
   const [data, setData] = useState<IntakeData | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -48,7 +51,7 @@ export default function IntakeHub({ view = "all" }: { view?: IntakeView }) {
       const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
       if (sessionError || !sessionData.session) throw new Error("Sign in again to view staff intake.");
       setError("");
-      const response = await fetch(`/api/intake?view=${view}`, {
+      const response = await fetch(`/api/intake?view=${view}&page=${orderPage}&queue=${orderQueue}`, {
         headers: { Authorization: `Bearer ${sessionData.session.access_token}` }, cache: "no-store",
       });
       const result = await response.json();
@@ -61,7 +64,7 @@ export default function IntakeHub({ view = "all" }: { view?: IntakeView }) {
     } finally {
       setLoading(false);
     }
-  }, [view]);
+  }, [view, orderPage, orderQueue]);
 
   function refresh() {
     setLoading(true);
@@ -193,7 +196,15 @@ export default function IntakeHub({ view = "all" }: { view?: IntakeView }) {
         </div>
       </div>}
       {view === "orders" && <div>
-        <h4 className="mb-3 font-semibold text-gray-900">Online orders · payment and guests for Dashboard 00</h4>
+        <h4 className="mb-3 font-semibold text-gray-900">Online orders</h4>
+        <div className="mb-4 flex flex-wrap items-center gap-3 text-gray-900">
+          <label>Order queue <select value={orderQueue} className="rounded border bg-white p-2" onChange={(event) => {
+            setOrderQueue(event.target.value); setOrderPage(1); setLoading(true);
+          }}><option value="open">Unfinished orders</option><option value="history">Completed and cancelled</option></select></label>
+          <button type="button" disabled={loading || orderPage <= 1} onClick={() => { setOrderPage(orderPage - 1); setLoading(true); }}>Previous</button>
+          <span>Page {orderPage}</span>
+          <button type="button" disabled={loading || !data.hasMoreOrders} onClick={() => { setOrderPage(orderPage + 1); setLoading(true); }}>Next</button>
+        </div>
         <p className="mb-3 text-sm text-gray-600">Online orders are listed here, separately from bookings. Enter guests served to calculate average spend per guest.</p>
         <div className="space-y-3">
           {data.orders.length === 0 && <p className={cardClass + " text-sm text-gray-500"}>No online orders are available to update.</p>}

@@ -114,7 +114,12 @@ export async function GET(request: Request) {
     const guestCountByCurrency: Record<string, number> = {};
     const tableCheckTotals: Record<string, number> = {};
     const tableCheckCounts: Record<string, number> = {};
+    const now = new Date();
     const monthly: Record<string, { month: string; revenueByCurrency: Record<string, number>; paidOrders: number }> = {};
+    for (let offset = 11; offset >= 0; offset--) {
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1)).toISOString().slice(0, 7);
+      monthly[month] = { month, revenueByCurrency: {}, paidOrders: 0 };
+    }
     const productSales: Record<string, { name: string; category: string; quantity: number; revenueByCurrency: Record<string, number> }> = {};
     const reportWeekRevenueByCurrency: Record<string, number> = {};
     const reportWeekOrderValueByCurrency: Record<string, number> = {};
@@ -143,9 +148,11 @@ export async function GET(request: Request) {
       }
 
       const month = String(order.createdAt).slice(0, 7);
-      monthly[month] ??= { month, revenueByCurrency: {}, paidOrders: 0 };
-      monthly[month].revenueByCurrency[currency] = (monthly[month].revenueByCurrency[currency] ?? 0) + Number(order.total || 0);
-      monthly[month].paidOrders += 1;
+      const bucket = monthly[month];
+      if (bucket) {
+        bucket.revenueByCurrency[currency] = (bucket.revenueByCurrency[currency] ?? 0) + Number(order.total || 0);
+        bucket.paidOrders += 1;
+      }
 
       for (const item of order.OrderItem ?? []) {
         const name = item.dishName || "Unnamed product";
@@ -227,7 +234,7 @@ export async function GET(request: Request) {
         guestCountByCurrency,
         paidOrderCount: realizedOrders.length,
         onlineOrderCount: onlineOrders.length,
-        monthlySales: Object.values(monthly).sort((a, b) => a.month.localeCompare(b.month)).slice(-12),
+        monthlySales: Object.values(monthly),
         productsSold: Object.values(productSales).sort((a, b) => b.quantity - a.quantity),
         discountsByCurrency: discountByCurrency,
         cancelledOrders: orders.filter((order) => String(order.status).toUpperCase() === "CANCELLED").length,

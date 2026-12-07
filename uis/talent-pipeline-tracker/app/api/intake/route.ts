@@ -28,6 +28,22 @@ export async function GET(request: Request) {
   const includeMembers = (view === "all" || view === "members") && canAccess(role, "brasapuntos");
   const includeOrders = view === "orders" || (view === "all" && canAccess(role, "orders"));
   const emptyResult = { data: [], error: null };
+  const params = new URL(request.url).searchParams;
+  const rawPage = Number(params.get("page") || 1);
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 && rawPage <= 100000 ? rawPage : 1;
+  const orderPageSize = 25;
+  const offset = (page - 1) * orderPageSize;
+  let orderQuery = supabase.from("Order")
+    .select('id, createdAt, total, currency, status, paymentStatus, fulfillment, guestCount, Customer(name, email), Location(name), OrderItem(dishName, quantity)')
+    .eq("source", "ONLINE").order("createdAt", { ascending: false }).order("id", { ascending: false });
+  if (view === "orders") {
+    orderQuery = (params.get("queue") === "history"
+      ? orderQuery.in("status", ["COMPLETED", "CANCELLED"])
+      : orderQuery.not("status", "in", "(COMPLETED,CANCELLED)"))
+      .range(offset, offset + orderPageSize);
+  } else {
+    orderQuery = orderQuery.limit(8);
+  }
   const [reservationResult, candidateResult, memberResult, orderResult] = await Promise.all([
     includeReservations ? supabase.from("reservations")
       .select("id, first_name, last_name, email, phone, country, city, party_size, reservation_date, reservation_time, location_preference, notes, status, created_at")
@@ -39,10 +55,7 @@ export async function GET(request: Request) {
     includeMembers ? supabase.from("BrasapointsAccount")
       .select('balance, createdAt, Customer!inner(id, name, email)')
       .order("createdAt", { ascending: false }).limit(500) : Promise.resolve(emptyResult),
-    includeOrders ? supabase.from("Order")
-      .select('id, createdAt, total, currency, status, paymentStatus, fulfillment, guestCount, Customer(name, email), Location(name), OrderItem(dishName, quantity)')
-      .eq("source", "ONLINE")
-      .order("createdAt", { ascending: false }).limit(view === "orders" ? 100 : 8) : Promise.resolve(emptyResult),
+    includeOrders ? orderQuery : Promise.resolve(emptyResult),
   ]);
   const queryError = reservationResult.error || candidateResult.error || memberResult.error || orderResult.error;
   if (queryError) {
@@ -65,7 +78,7 @@ export async function GET(request: Request) {
     const customer = Array.isArray(row.Customer) ? row.Customer[0] : row.Customer;
     return { id: customer.id, name: customer.name, email: customer.email, balance: row.balance, createdAt: row.createdAt };
   });
-  const orders = (orderResult.data || []).map((row) => {
+  const orders = (orderResult.data || []).slice(0, view === "orders" ? orderPageSize : 8).map((row) => {
     const customer = Array.isArray(row.Customer) ? row.Customer[0] : row.Customer;
     const location = Array.isArray(row.Location) ? row.Location[0] : row.Location;
     return {
@@ -88,6 +101,7 @@ export async function GET(request: Request) {
     candidates: includeCandidates ? candidates : [],
     members: includeMembers ? members : [],
     orders: includeOrders ? orders : [],
+    hasMoreOrders: view === "orders" && (orderResult.data?.length ?? 0) > orderPageSize,
     updatedAt: new Date().toISOString(),
   }, { headers: { "Cache-Control": "no-store" } });
 }
