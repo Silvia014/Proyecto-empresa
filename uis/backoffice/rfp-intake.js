@@ -12,15 +12,21 @@ let selected = null;
 let generation = 0;
 let renderedVersion = null;
 let client;
+const liveTickets = new Map();
+const liveStatus = byId("rfp-live-status");
 
-async function request(path, options = {}) {
+async function accessToken() {
     if (!window.supabase) throw new Error("The sign-in service could not be loaded.");
     client ??= window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_PUBLISHABLE_KEY);
     const { data } = await client.auth.getSession();
     if (!data.session) throw new Error("Sign in to the ERP in this browser to access Marketing intake.");
+    return data.session.access_token;
+}
+
+async function request(path, options = {}) {
     const response = await fetch(path, {
         ...options,
-        headers: { Authorization: `Bearer ${data.session.access_token}`, ...options.headers },
+        headers: { Authorization: `Bearer ${await accessToken()}`, ...options.headers },
         cache: "no-store",
     });
     const body = await response.json().catch(() => ({}));
@@ -231,19 +237,18 @@ async function refresh() {
     ]);
     if (version !== generation) return;
     byId("upload-panel").hidden = !data.can_upload;
-    tickets.replaceChildren();
-    for (const item of data.tickets) {
-        const row = append(tickets, "li", "");
-        const button = append(row, "button", `${item.filename} · ${item.status} · ${item.job_state}`);
-        button.type = "button";
-        button.setAttribute("aria-pressed", String(item.ticket_id === selected));
-        button.addEventListener("click", () => { selected = item.ticket_id; void reload(); });
+    const items = new Map(data.tickets.map((ticket) => [ticket.ticket_id, ticket]));
+    for (const [id, ticket] of liveTickets) {
+        if (!items.has(id)) items.set(id, ticket);
     }
+    const ordered = [...items.values()].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    tickets.replaceChildren(...ordered.map(ticketRow));
     if (detail) render(detail);
+    return data.can_upload;
 }
 
 async function reload() {
-    try { await refresh(); error.textContent = ""; }
+    try { const canUpload = await refresh(); error.textContent = ""; return canUpload; }
     catch (failure) { error.textContent = failure.message; }
 }
 
@@ -284,10 +289,9 @@ byId("begin-approval").addEventListener("click", async () => {
     catch (failure) { error.textContent = failure.message; }
 });
 byId("final-document").addEventListener("click", async () => {
-    const { data } = await client.auth.getSession();
     try {
         const response = await fetch(`${locationPath}/${selected}/final-document`, {
-            headers: { Authorization: `Bearer ${data.session.access_token}` },
+            headers: { Authorization: `Bearer ${await accessToken()}` },
         });
         if (!response.ok) throw new Error("The document download failed.");
         const link = document.createElement("a");
@@ -298,5 +302,99 @@ byId("final-document").addEventListener("click", async () => {
     } catch (failure) { error.textContent = failure.message; }
 });
 byId("refresh-tickets").addEventListener("click", () => void reload());
-void reload();
-window.setInterval(() => { if (!document.hidden) void reload(); }, 5000);
+void reload().then((canUpload) => {
+    if (canUpload) void connectTicketEvents();
+});
+
+// Keep the selected ticket's processing and approval progress current.
+window.setInterval(async () => {
+    if (document.hidden || !selected) return;
+    const version = generation;
+    const ticketId = selected;
+    try {
+        const detail = await request(`${locationPath}/${ticketId}`);
+        if (version !== generation || ticketId !== selected) return;
+        const row = [...tickets.children].find((item) => item.dataset.ticketId === ticketId);
+        if (row && row.firstChild.textContent !== ticketLabel(detail)) row.firstChild.textContent = ticketLabel(detail);
+        render(detail);
+    } catch (failure) { if (version === generation) error.textContent = failure.message; }
+}, 5000);
+
+function ticketLabel(ticket) {
+    return `${ticket.filename} · ${ticket.status} · ${ticket.job_state}`;
+}
+
+function ticketRow(ticket) {
+    const row = document.createElement("li");
+    row.dataset.ticketId = ticket.ticket_id;
+    const button = append(row, "button", ticketLabel(ticket));
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(ticket.ticket_id === selected));
+    button.addEventListener("click", () => { selected = ticket.ticket_id; void reload(); });
+    return row;
+}
+
+async function connectTicketEvents() {
+    let cursor = null;
+    let delay = 1000;
+    while (true) {
+        const controller = new AbortController();
+        let watchdog;
+        const armWatchdog = () => {
+            clearTimeout(watchdog);
+            watchdog = setTimeout(() => controller.abort(), 35000);
+        };
+        try {
+            const headers = { Authorization: `Bearer ${await accessToken()}`, Accept: "text/event-stream" };
+            if (cursor !== null) headers["Last-Event-ID"] = cursor;
+            armWatchdog();
+            const response = await fetch("/api/rfp-intake/events", { headers, signal: controller.signal, cache: "no-store" });
+            if (response.status === 401 || response.status === 403) {
+                liveStatus.textContent = "Live updates stopped. Sign in with an authorized account.";
+                return;
+            }
+            if (!response.ok || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+                throw new Error("The live feed is unavailable.");
+            }
+            const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+            let pending = "";
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                armWatchdog();
+                pending += value;
+                let end;
+                while ((end = pending.indexOf("\n\n")) !== -1) {
+                    const frame = pending.slice(0, end);
+                    pending = pending.slice(end + 2);
+                    const lines = frame.split("\n");
+                    const event = lines.find((line) => line.startsWith("event: "))?.slice(7);
+                    const id = lines.find((line) => line.startsWith("id: "))?.slice(4);
+                    if (event === "rfp_stream_ready") {
+                        if (await reload() !== true) throw new Error("Ticket refresh failed.");
+                        liveStatus.textContent = "Live updates connected.";
+                    } else if (event === "rfp_ticket_created") {
+                        const ticket = JSON.parse(lines.find((line) => line.startsWith("data: ")).slice(6));
+                        if (!liveTickets.has(ticket.ticket_id)) {
+                            liveTickets.set(ticket.ticket_id, ticket);
+                            if (![...tickets.children].some((row) => row.dataset.ticketId === ticket.ticket_id)) {
+                                tickets.prepend(ticketRow(ticket));
+                            }
+                            byId("rfp-arrival").textContent = `New RFP · ${ticket.ticket_id} · Analyzing (needs processing)`;
+                        }
+                    }
+                    if (id !== undefined) cursor = id;
+                    if (event === "rfp_ticket_created" || frame.startsWith(":")) delay = 1000;
+                }
+            }
+        } catch {
+            // A network failure or idle stream follows the same replay path as EOF.
+        } finally {
+            clearTimeout(watchdog);
+            controller.abort();
+        }
+        liveStatus.textContent = "Live updates disconnected. Reconnecting…";
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 30000);
+    }
+}

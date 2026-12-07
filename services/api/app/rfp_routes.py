@@ -2,11 +2,13 @@
 
 import logging
 import os
+from time import time
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import PlainTextResponse
+from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
+from fastapi.responses import PlainTextResponse, StreamingResponse
+from jose import jwt
 from sqlmodel import Session, select
 
 from data.pipelines.rfp_intake.approval import (
@@ -19,8 +21,9 @@ from data.pipelines.rfp_intake.storage import (
 )
 from services.rfp_tasks import draft_rfp_proposal, process_rfp
 
-from .auth.supabase_dependencies import ROLE_PERMISSIONS, get_current_inventory_user, require_permission
-from .database import get_db
+from .auth.supabase_dependencies import ROLE_PERMISSIONS, bearer_scheme, get_current_inventory_user, require_permission
+from .database import engine, get_db
+from .rfp_events import latest_registration, record_registration, registration_stream
 
 router = APIRouter(prefix="/api/rfp-intake", tags=["RFP intake"])
 staff = require_permission("rfp_intake")
@@ -105,6 +108,7 @@ def upload(file: UploadFile = File(...), actor=Depends(staff), db: Session = Dep
         db.add(ticket)
         db.flush()
         audit(db, ticket, "accepted")
+        record_registration(db, ticket)
         db.commit()
     except Exception:
         path.unlink(missing_ok=True)
@@ -124,6 +128,25 @@ def list_tickets(actor=Depends(review_access), db: Session = Depends(get_db)):
         query = query.where(IntakeTicket.id.in_(allowed))
     tickets = db.exec(query.limit(50)).all()
     return {"tickets": [summary(ticket) for ticket in tickets], "can_upload": marketing_access(actor)}
+
+
+@router.get("/events")
+def ticket_events(
+    actor=Depends(staff),
+    credentials=Depends(bearer_scheme),
+    last_event_id: int | None = Header(default=None, ge=0, le=2147483647),
+):
+    # The staff dependency has already verified the signature and claims.
+    auth_seconds = jwt.get_unverified_claims(credentials.credentials).get("exp", 0) - time()
+    if auth_seconds <= 0:
+        raise HTTPException(401, "The session expired.")
+    latest = latest_registration(engine)
+    cursor = latest if last_event_id is None else min(last_event_id, latest)
+    return StreamingResponse(
+        registration_stream(engine, cursor, auth_seconds),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/tickets/{ticket_id}")
