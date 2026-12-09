@@ -1,94 +1,53 @@
-import { createServerClient } from "@supabase/ssr";
-import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { canAccess } from "@/lib/staff-access";
 import { getStaffActor, isDenied } from "@/lib/staff-auth";
 
 export const dynamic = "force-dynamic";
+const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+const validReport = (body: unknown): body is { week_start: string | null; locations: unknown[] } =>
+  !!body && typeof body === "object" && "locations" in body && Array.isArray(body.locations);
 
 export async function GET(request: Request) {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-  if (!url || !key) {
-    return NextResponse.json(
-      { detail: "Server Supabase configuration is missing." },
-      { status: 503 },
-    );
-  }
-
-  const cookieStore = await cookies();
-  const supabase = createServerClient(url, key, {
-    cookies: {
-      getAll: () => cookieStore.getAll(),
-      setAll: (values) => {
-        try {
-          values.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
-        } catch {
-          // Cookie writes can be unavailable in a read-only render context.
-        }
-      },
-    },
-  });
-
-  const { data: userData, error: authError } = await supabase.auth.getUser();
-  if (authError || !userData.user) {
-    return NextResponse.json(
-      { detail: "Staff sign-in required. Please sign in to the CRM." },
-      { status: 401 },
-    );
-  }
-
-  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-  const accessToken = sessionData.session?.access_token;
-  if (sessionError || !accessToken) {
-    return NextResponse.json(
-      { detail: "Your CRM session has expired. Please sign in again." },
-      { status: 401 },
-    );
-  }
-
-  const staffRequest = new Request(request.url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  const actor = await getStaffActor(staffRequest);
+  const actor = await getStaffActor(request);
   if (isDenied(actor)) return actor;
-  if (!canAccess(actor.role, "dashboard")) {
-    return NextResponse.json(
-      { detail: "You do not have access to business reporting." },
-      { status: 403 },
-    );
-  }
+  if (!canAccess(actor.role, "dashboard")) return json({ detail: "You do not have access to business reporting." }, 403);
 
-  const apiBase = (
-    process.env.REPORTING_API_URL ||
-    process.env.NEXT_PUBLIC_INVENTORY_API_URL ||
-    "http://127.0.0.1:8000"
-  ).replace(/\/+$/, "");
-  const query = new URL(request.url).searchParams.toString();
-
-  try {
-    const upstream = await fetch(
-      `${apiBase}/reporting/weekly-location-performance${query ? `?${query}` : ""}`,
-      {
-        headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}` },
-        cache: "no-store",
-      },
-    );
-    const body = await upstream.json().catch(() => null);
-    if (!body) {
-      return NextResponse.json(
-        { detail: "The reporting API returned an invalid response." },
-        { status: 502 },
-      );
+  const query = new URL(request.url).searchParams;
+  const week = query.get("week_start") || null;
+  const location = query.get("location_id") || null;
+  const country = query.get("country")?.toUpperCase() || null;
+  const limit = Number(query.get("limit") ?? 100);
+  if (week) {
+    const day = new Date(`${week}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(week) || !Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== week || day.getUTCDay() !== 1) {
+      return json({ detail: "Week start must be a valid Monday." }, 400);
     }
-    return NextResponse.json(body, {
-      status: upstream.status,
-      headers: { "Cache-Control": "no-store" },
-    });
-  } catch {
-    return NextResponse.json(
-      { detail: "The reporting API is unavailable." },
-      { status: 503 },
-    );
   }
+  if ((country && !["CO", "US"].includes(country)) || !Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    return json({ detail: "Use country CO or US and a limit between 1 and 1000." }, 400);
+  }
+
+  const saved = await actor.service.rpc("erp_weekly_location_performance", {
+    requested_week: week, requested_location: location, requested_country: country, row_limit: limit,
+  }).abortSignal(AbortSignal.timeout(7000));
+  if (!saved.error && validReport(saved.data)) return json(saved.data);
+  console.error("Weekly report database read failed", saved.error?.code);
+
+  const apiBase = process.env.REPORTING_API_URL?.trim().replace(/\/+$/, "");
+  if (apiBase) {
+    try {
+      const upstream = await fetch(`${apiBase}/reporting/weekly-location-performance?${query}`, {
+        headers: { Accept: "application/json", Authorization: request.headers.get("Authorization") || "" },
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(8000),
+      });
+      const body: unknown = await upstream.json();
+      if (upstream.ok && validReport(body)) return json(body);
+      console.error("Weekly report upstream returned HTTP", upstream.status);
+    } catch (error) {
+      console.error("Weekly report upstream request failed", error instanceof Error ? error.name : "Unknown error");
+    }
+  }
+  return json({ detail: "The saved weekly cost and waste report could not be read. Check the ERP reporting migration and database access." }, 503);
 }
