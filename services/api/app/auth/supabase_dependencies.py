@@ -46,10 +46,10 @@ def _get_jwks(url: str):
 
 
 ROLE_PERMISSIONS = {
-    "superadmin": {"suppliers", "locations", "customers", "orders", "reservations", "candidates", "inventory", "brasapuntos", "profile", "knowledge"},
-    "admin": {"suppliers", "locations", "customers", "orders", "reservations", "candidates", "inventory", "brasapuntos", "profile", "knowledge"},
+    "superadmin": {"suppliers", "locations", "customers", "orders", "reservations", "candidates", "inventory", "brasapuntos", "profile", "knowledge", "rfp_intake"},
+    "admin": {"suppliers", "locations", "customers", "orders", "reservations", "candidates", "inventory", "brasapuntos", "profile", "knowledge", "rfp_intake"},
     "manager_hr": {"locations", "customers", "candidates", "inventory", "profile", "knowledge"},
-    "marketing": {"locations", "customers", "suppliers", "profile", "knowledge"},
+    "marketing": {"locations", "customers", "suppliers", "profile", "knowledge", "rfp_intake"},
     "economato": {"locations", "suppliers", "orders", "inventory", "profile", "knowledge"},
     "chef": {"suppliers", "locations", "customers", "orders", "reservations", "inventory", "brasapuntos", "profile", "knowledge"},
     "staff": {"locations", "customers", "orders", "reservations", "brasapuntos", "profile", "knowledge"},
