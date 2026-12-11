@@ -1,5 +1,7 @@
 "use client";
 
+import ManagerStreamChat from "./manager-stream-chat";
+
 import { useRef, useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
 
@@ -36,7 +38,17 @@ type KnowledgeError = {
   trace?: TraceEvent[];
 };
 
-export default function KnowledgeAssistant({
+const streamEndpoint = process.env.NEXT_PUBLIC_MANAGER_CHAT_WS_URL ||
+  (process.env.NODE_ENV === "development" ? "ws://localhost:8000/agent/chat" : "");
+
+export default function KnowledgeAssistant(props: {
+  embedded?: boolean;
+  onAnswer?: (question: string, answer: string) => void;
+}) {
+  return streamEndpoint ? <ManagerStreamChat endpoint={streamEndpoint} /> : <RequestResponseAssistant {...props} />;
+}
+
+function RequestResponseAssistant({
   embedded = false,
   onAnswer,
 }: {
