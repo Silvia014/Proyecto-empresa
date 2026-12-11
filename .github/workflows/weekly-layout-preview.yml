@@ -28,6 +28,7 @@ jobs:
           request = Request("https://api.resend.com/emails", data=json.dumps(payload).encode(),
                             headers={"Authorization": "Bearer " + os.environ["RESEND_API_KEY"],
                                      "Content-Type": "application/json",
+                                     "User-Agent": "Brasaland-Weekly-Report/1.0",
                                      "Idempotency-Key": "brasaland-weekly-layout-actions-20261130-v1"})
           try:
               with urlopen(request, timeout=20) as response:
