@@ -51,5 +51,5 @@ jobs:
 
       - name: Run tests
         env:
-          DATABASE_URL: sqlite:///:memory:
+          DATABASE_URL: 'sqlite:///:memory:'
         run: PYTHONPATH=services/api uv run --python 3.12 pytest -q tests/test_business_performance_pipeline.py tests/test_reporting_api.py
