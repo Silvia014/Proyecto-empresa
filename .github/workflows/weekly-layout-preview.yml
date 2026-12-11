@@ -1,0 +1,38 @@
+name: Send one-off weekly layout preview
+on:
+  push:
+    branches: [codex/weekly-layout-preview]
+    paths: [.github/workflows/weekly-layout-preview.yml]
+permissions: {}
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send the requested report preview
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+
+          payload = {
+              "from": "Brasaland <reservas@brasaland.site>",
+              "to": ["roldansilvi@gmail.com"],
+              "subject": "TEST PREVIEW | Brasaland weekly closeout | 30 Nov 2026 to 06 Dec 2026",
+              "html": "<!doctype html><html lang=\"en\"><body style=\"margin:0;background:#f7f1e7;color:#382b24;font-family:Arial,sans-serif\"><main style=\"max-width:680px;margin:24px auto;padding:24px;background:#fffdf9\"><h1 style=\"color:#762b3e;font-size:24px\">Brasaland weekly closeout</h1><p>30 Nov 2026 to 06 Dec 2026</p><h2 style=\"color:#762b3e;font-size:19px\">No inventory activity was received</h2><p>The reporting job finished, but it found no inventory events for this week. Purchase costs, waste, stockouts, and price alerts are therefore unknown. Check whether restaurants recorded stock movements and whether those records reached the reporting system.</p><p>0 of 7 locations have published results.</p><p><a style=\"color:#762b3e\" href=\"https://erp.brasaland.site/dashboard/business-intelligence\">Open the ERP dashboard</a></p></main></body></html>",
+              "text": "Brasaland weekly closeout | 30 Nov 2026 to 06 Dec 2026\n\nNo inventory activity was received. 0 of 7 locations have published results. Purchase costs, waste, stockouts, and price alerts are therefore unknown.\n\nERP dashboard: https://erp.brasaland.site/dashboard/business-intelligence",
+          }
+          request = Request("https://api.resend.com/emails", data=json.dumps(payload).encode(),
+                            headers={"Authorization": "Bearer " + os.environ["RESEND_API_KEY"],
+                                     "Content-Type": "application/json",
+                                     "User-Agent": "Brasaland-Weekly-Report/1.0",
+                                     "Idempotency-Key": "brasaland-weekly-layout-actions-20261130-v1"})
+          try:
+              with urlopen(request, timeout=20) as response:
+                  print("Resend accepted preview:", json.load(response)["id"])
+          except HTTPError as error:
+              raise SystemExit(f"Resend returned HTTP {error.code}")
+          PY
