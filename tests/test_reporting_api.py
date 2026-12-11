@@ -1,5 +1,8 @@
+from types import SimpleNamespace
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from kombu.exceptions import OperationalError
 
 from services.reporting import routes
 
@@ -57,9 +60,9 @@ def test_manual_pipeline_trigger_returns_accepted(monkeypatch):
     calls = []
 
     monkeypatch.setattr(
-        routes,
-        "_run_pipeline_in_background",
-        lambda week_start, run_id: calls.append((week_start, run_id)),
+        routes.run_weekly_business_report,
+        "apply_async",
+        lambda **kwargs: calls.append(kwargs) or SimpleNamespace(id="task-123"),
     )
 
     response = _client().post(
@@ -69,10 +72,23 @@ def test_manual_pipeline_trigger_returns_accepted(monkeypatch):
 
     assert response.status_code == 202
     payload = response.json()
-    assert payload["status"] == "accepted"
+    assert payload["status"] == "pending"
     assert payload["week_start"] == "2026-11-02"
-    assert payload["run_id"]
-    assert calls == [("2026-11-02", payload["run_id"])]
+    assert payload["task_id"] == "task-123"
+    assert payload["trigger_source"] == "manual"
+    assert calls == [{"kwargs": {"week_start": "2026-11-02"}}]
+
+
+def test_manual_pipeline_trigger_returns_unavailable_when_queue_fails(monkeypatch):
+    def fail(**kwargs):
+        raise OperationalError("queue unavailable")
+
+    monkeypatch.setattr(routes.run_weekly_business_report, "apply_async", fail)
+
+    response = _client().post("/reporting/pipeline-runs", json={})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The task queue is unavailable."}
 
 
 def test_manual_pipeline_trigger_rejects_non_monday():

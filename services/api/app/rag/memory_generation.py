@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from data.process.rag import _client, _model_id
 
+from .chat_stream import transport
 from .guardrails import SYSTEM_POLICY, language_of, record, safe_reply
 from .memory_policy import (
     ValidatedMemory, validate_location_hours, validate_report_preference,
@@ -78,12 +79,14 @@ def response_with_memory(question: str, documents: list[dict], live: dict, memor
         "and value=scheduled_power_outage or pos_connectivity for recurring resolved zero-sales alerts. "
         "Use exact authorized IDs. Never claim a proposal has been saved or ask for approval yourself."
     )
-    result = _client().chat.completions.create(
+    channel = transport.get()
+    options = dict(
         model=_model_id("generation"),
         messages=[
             {"role": "system", "content": prompt},
             {"role": "user", "content": json.dumps({
                 "question": question, "documents": documents, "live_results": live,
+                **({"recent_chat_history": channel.history} if channel else {}),
                 "authorized_location": memory.get("location"),
                 "authorized_suppliers": memory["access"].get(memory.get("location"), []),
                 "approved_memories": memory["facts"],
@@ -93,7 +96,12 @@ def response_with_memory(question: str, documents: list[dict], live: dict, memor
         response_format={"type": "json_object"},
         temperature=0.2,
     )
-    content = result.choices[0].message.content or ""
+    if channel:
+        with _client() as client:
+            content = channel.complete(client, options)
+    else:
+        result = _client().chat.completions.create(**options)
+        content = result.choices[0].message.content or ""
     try:
         return ManagerAnswer.model_validate_json(content)
     except ValidationError:

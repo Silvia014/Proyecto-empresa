@@ -9,6 +9,7 @@ from .incidents.models import IncidentRecord
 from .telemetry import router as telemetry_router, record_internal_event
 from app.telemetry_report import router as telemetry_report_router
 from .rag.agent_routes import router as agent_router
+from .rag.chat_routes import router as chat_router
 from .rfp_routes import router as rfp_router
 
 
@@ -50,6 +51,7 @@ app.include_router(telemetry_report_router)
 app.include_router(reporting_router)
 app.include_router(tasks_router)
 app.include_router(agent_router)
+app.include_router(chat_router)
 app.include_router(rfp_router)
 logger = logging.getLogger("api.timing")
 
