@@ -84,26 +84,265 @@ def build_weekly_report_email(
     source_metrics: dict[str, Any] | None = None,
     report_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build an email containing the published location KPIs and run metadata."""
+    """Build an executive-ready, email-safe visual report.
+
+    The charts are rendered with nested HTML tables and inline styles because
+    many email clients block SVG, canvas, JavaScript, and remote chart images.
+    Different currencies are summarized separately and are never added.
+    """
     recipients = get_report_recipients()
     metrics = source_metrics or {}
-    metrics_summary = ", ".join(
-        f"{key}={value}"
-        for key, value in sorted(metrics.items(), key=lambda item: str(item[0]))
-    ) or "No source metrics recorded."
+    rows = report_rows or []
 
-    subject = f"Brasaland weekly report — {week_start} ({status})"
+    expected_locations = int(metrics.get("expected_location_count") or 0)
+    distinct_locations = int(metrics.get("distinct_location_count") or 0)
+    rows_extracted = int(metrics.get("rows_extracted") or 0)
+    missing_locations = metrics.get("locations_without_events") or []
+    event_type_counts = metrics.get("event_type_counts") or {}
+    business_data_state = metrics.get("business_data_state")
+    no_data = status == "no_data" or business_data_state in {
+        "no_source_events",
+        "no_kpi_events",
+    } or (rows_extracted == 0 and not rows)
+
+    source_window_start = str(metrics.get("watermark_from") or "")
+    source_window_end = str(metrics.get("watermark_to") or "")
+    source_window = (
+        f"{source_window_start} to {source_window_end}"
+        if source_window_start and source_window_end
+        else "Not recorded"
+    )
+
+    def as_float(value: Any) -> float:
+        try:
+            number = float(value or 0)
+            return number if number == number and abs(number) != float("inf") else 0.0
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+
+    def money(value: Any, currency: str) -> str:
+        return f"{escape(str(currency))} {as_float(value):,.2f}"
+
+    status_label = "NO DATA" if no_data else status.upper()
+    subject_status = "NO SOURCE DATA" if no_data else status.upper()
+    subject = f"Brasaland weekly closeout — {week_start} ({subject_status})"
+
+    # Business totals are grouped by currency: COP and USD are never added.
+    currency_totals: dict[str, dict[str, float]] = {}
+    for row in rows:
+        currency = str(row.get("currency") or "UNKNOWN").upper()
+        totals = currency_totals.setdefault(
+            currency, {"purchase": 0.0, "waste": 0.0}
+        )
+        totals["purchase"] += as_float(row.get("total_purchase_cost"))
+        totals["waste"] += as_float(row.get("total_waste_cost"))
+
+    currency_summary_lines = []
+    currency_summary_html = []
+    for currency, totals in sorted(currency_totals.items()):
+        currency_summary_lines.append(
+            f"{currency}: purchases {totals['purchase']:,.2f}; "
+            f"waste {totals['waste']:,.2f}"
+        )
+        currency_summary_html.append(
+            "<tr>"
+            f"<td style='padding:9px 12px;border-bottom:1px solid #eee5da;font-weight:700'>{escape(currency)}</td>"
+            f"<td style='padding:9px 12px;border-bottom:1px solid #eee5da;text-align:right'>{money(totals['purchase'], currency)}</td>"
+            f"<td style='padding:9px 12px;border-bottom:1px solid #eee5da;text-align:right'>{money(totals['waste'], currency)}</td>"
+            "</tr>"
+        )
+
+    source_event_count = sum(int(value or 0) for value in event_type_counts.values())
+    location_coverage = (
+        f"{distinct_locations} of {expected_locations}"
+        if expected_locations
+        else f"{distinct_locations} observed"
+    )
+    rejected_label = str(rows_rejected)
+
+    # Reusable email-safe horizontal bar made from a presentation table.
+    def bar(label: str, value: float, maximum: float, color: str, suffix: str) -> str:
+        width = 0.0 if maximum <= 0 else max(0.0, min(100.0, value / maximum * 100.0))
+        safe_label = escape(label)
+        safe_value = escape(f"{value:,.1f}{suffix}")
+        return (
+            "<table role='presentation' cellpadding='0' cellspacing='0' "
+            "style='width:100%;border-collapse:collapse;margin:3px 0 8px'>"
+            "<tr>"
+            f"<td style='width:118px;padding:2px 8px 2px 0;font-size:12px;color:#62564d'>{safe_label}</td>"
+            "<td style='padding:2px 8px 2px 0'>"
+            "<table role='presentation' cellpadding='0' cellspacing='0' "
+            "style='width:100%;background:#eee7df;border-collapse:collapse'>"
+            f"<tr><td style='height:11px;width:{width:.1f}%;background:{color};font-size:1px;line-height:1px'>&nbsp;</td>"
+            f"<td style='height:11px;font-size:1px;line-height:1px'>&nbsp;</td></tr></table></td>"
+            f"<td style='width:88px;text-align:right;padding:2px 0;font-size:12px;font-weight:700;color:#382b24'>{safe_value}</td>"
+            "</tr></table>"
+        )
+
+    purchase_waste_charts: list[str] = []
+    alert_charts: list[str] = []
+    ratio_charts: list[str] = []
+
+    for currency in sorted({str(row.get("currency") or "UNKNOWN").upper() for row in rows}):
+        currency_rows = [
+            row for row in rows
+            if str(row.get("currency") or "UNKNOWN").upper() == currency
+        ]
+        maximum_cost = max(
+            [as_float(row.get("total_purchase_cost")) for row in currency_rows]
+            + [as_float(row.get("total_waste_cost")) for row in currency_rows]
+            + [0.0]
+        )
+        chart_rows = []
+        for row in sorted(currency_rows, key=lambda item: str(item.get("location_id"))):
+            location = str(row.get("location_id") or "Unknown location")
+            chart_rows.append(
+                "<tr><td style='padding:8px 10px;border-bottom:1px solid #eee5da;width:130px'>"
+                f"<strong>{escape(location)}</strong><br><span style='font-size:11px;color:#85786d'>{escape(str(row.get('country') or ''))}</span>"
+                "</td><td style='padding:8px 10px;border-bottom:1px solid #eee5da'>"
+                f"{bar('Purchase', as_float(row.get('total_purchase_cost')), maximum_cost, '#8b5b3f', '')}"
+                f"{bar('Waste', as_float(row.get('total_waste_cost')), maximum_cost, '#b34b58', '')}"
+                "</td></tr>"
+            )
+        purchase_waste_charts.append(
+            f"<h3 style='margin:18px 0 6px;color:#6e2c3b'>{escape(currency)} — Purchase vs waste</h3>"
+            "<table role='presentation' style='width:100%;border-collapse:collapse'>"
+            + "".join(chart_rows)
+            + "</table>"
+        )
+
+    max_ratio = max([as_float(row.get("waste_ratio")) for row in rows] + [0.0])
+    max_alert = max(
+        [float(int(row.get("stockout_events_count") or 0)) for row in rows]
+        + [float(int(row.get("price_alert_events_count") or 0)) for row in rows]
+        + [0.0]
+    )
+    for row in sorted(rows, key=lambda item: str(item.get("location_id"))):
+        location = str(row.get("location_id") or "Unknown location")
+        ratio_charts.append(
+            f"<tr><td style='padding:6px 10px;width:130px;font-size:12px'>{escape(location)}</td>"
+            f"<td style='padding:6px 10px'>{bar('Waste ratio', as_float(row.get('waste_ratio')) * 100.0, max_ratio * 100.0, '#b08d57', '%')}</td></tr>"
+        )
+        alert_charts.append(
+            f"<tr><td style='padding:6px 10px;width:130px;font-size:12px'>{escape(location)}</td>"
+            f"<td style='padding:6px 10px'>{bar('Stockouts', float(int(row.get('stockout_events_count') or 0)), max_alert, '#6e2c3b', '')}"
+            f"{bar('Price alerts', float(int(row.get('price_alert_events_count') or 0)), max_alert, '#5c6e52', '')}</td></tr>"
+        )
+
+    missing_html = (
+        "<p style='margin:6px 0 0;font-size:12px;color:#6b5d53'>Locations with no events in the extraction window: "
+        + ", ".join(escape(str(item)) for item in missing_locations[:20])
+        + ("…" if len(missing_locations) > 20 else "")
+        + "</p>"
+        if missing_locations
+        else ""
+    )
+
+    if no_data:
+        reason = (
+            "No telemetry events were returned by the source query for this extraction window."
+            if rows_extracted == 0
+            else "Telemetry was extracted, but no KPI-eligible business events were available."
+        )
+        alert_html = (
+            "<table role='presentation' style='width:100%;border-collapse:collapse;background:#fff0eb;border:1px solid #e8b6a8;margin:18px 0'>"
+            "<tr><td style='padding:18px'>"
+            "<div style='font-size:13px;font-weight:700;letter-spacing:.08em;color:#9a3434'>NO SOURCE ACTIVITY RECEIVED</div>"
+            "<p style='margin:8px 0;color:#542b27;font-size:14px'>"
+            + escape(reason)
+            + "</p><strong style='color:#542b27'>Business KPIs are UNKNOWN, not zero.</strong>"
+            "<p style='margin:7px 0 0;color:#6b4c46;font-size:12px'>Check the source database connection, event capture, event-type filters and extraction dates before interpreting business performance.</p>"
+            "</td></tr></table>"
+        )
+    else:
+        alert_html = (
+            "<table role='presentation' style='width:100%;border-collapse:collapse;background:#edf4ec;border:1px solid #c8d8c3;margin:18px 0'>"
+            "<tr><td style='padding:14px;color:#38513a;font-size:13px'>"
+            "Business activity was received. Monetary KPIs are shown separately by currency."
+            "</td></tr></table>"
+        )
+
+    kpi_cards = (
+        "<table role='presentation' cellpadding='0' cellspacing='0' style='width:100%;border-collapse:separate;border-spacing:6px 0;margin:16px 0'>"
+        "<tr>"
+        f"<td style='background:#f5eee6;padding:12px 8px;text-align:center'><div style='font-size:22px;font-weight:700;color:#6e2c3b'>{location_coverage}</div><div style='font-size:11px;color:#76685d'>Locations reporting</div></td>"
+        f"<td style='background:#f5eee6;padding:12px 8px;text-align:center'><div style='font-size:22px;font-weight:700;color:#6e2c3b'>{source_event_count}</div><div style='font-size:11px;color:#76685d'>Source events</div></td>"
+        f"<td style='background:#f5eee6;padding:12px 8px;text-align:center'><div style='font-size:22px;font-weight:700;color:#6e2c3b'>{rows_loaded}</div><div style='font-size:11px;color:#76685d'>Rows published</div></td>"
+        "</tr></table>"
+    )
+
+    if rows:
+        purchase_waste_html = "".join(purchase_waste_charts)
+        ratio_html = (
+            "<h2 style='margin:24px 0 8px;color:#6e2c3b;font-size:17px'>Waste ratio by location</h2>"
+            "<table role='presentation' style='width:100%;border-collapse:collapse'>"
+            + "".join(ratio_charts)
+            + "</table>"
+        )
+        alerts_html = (
+            "<h2 style='margin:24px 0 8px;color:#6e2c3b;font-size:17px'>Operational alerts by location</h2>"
+            "<table role='presentation' style='width:100%;border-collapse:collapse'>"
+            + "".join(alert_charts)
+            + "</table>"
+        )
+        summary_html = (
+            "<h2 style='margin:22px 0 8px;color:#6e2c3b;font-size:17px'>Financial summary by currency</h2>"
+            "<table role='presentation' style='width:100%;border-collapse:collapse;font-size:13px'>"
+            "<tr style='background:#f5eee6'><th align='left' style='padding:9px 12px'>Currency</th>"
+            "<th align='right' style='padding:9px 12px'>Purchase cost</th>"
+            "<th align='right' style='padding:9px 12px'>Waste cost</th></tr>"
+            + "".join(currency_summary_html)
+            + "</table>"
+        )
+        location_table_rows = "".join(
+            "<tr>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee5da'>{escape(str(row.get('location_id') or ''))}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee5da'>{escape(str(row.get('country') or ''))}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee5da;text-align:right'>{money(row.get('total_purchase_cost'), str(row.get('currency') or ''))}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee5da;text-align:right'>{money(row.get('total_waste_cost'), str(row.get('currency') or ''))}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee5da;text-align:right'>{as_float(row.get('waste_ratio')):.1%}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee5da;text-align:right'>{int(row.get('stockout_events_count') or 0)}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #eee5da;text-align:right'>{int(row.get('price_alert_events_count') or 0)}</td>"
+            "</tr>"
+            for row in rows
+        )
+        detail_html = (
+            "<h2 style='margin:24px 0 8px;color:#6e2c3b;font-size:17px'>Location KPI detail</h2>"
+            "<table role='presentation' style='width:100%;border-collapse:collapse;font-size:12px'>"
+            "<tr style='background:#f5eee6'><th align='left' style='padding:8px'>Location</th><th align='left'>Country</th>"
+            "<th align='right'>Purchase</th><th align='right'>Waste</th><th align='right'>Ratio</th>"
+            "<th align='right'>Stockouts</th><th align='right'>Alerts</th></tr>"
+            + location_table_rows
+            + "</table>"
+        )
+    else:
+        purchase_waste_html = ratio_html = alerts_html = summary_html = detail_html = (
+            "<p style='padding:14px;background:#f8f4ef;color:#786a60;font-size:13px'>"
+            "Charts are withheld because there are no validated KPI rows. This avoids presenting missing data as zero performance."
+            "</p>"
+        )
+
     lines = [
         "Brasaland Weekly Location Cost & Waste Report",
         f"Week: {week_start}",
-        f"Status: {status}",
+        f"Status: {status_label}",
+        f"Source window: {source_window}",
+        f"Source events extracted: {rows_extracted}",
+        f"Locations with events: {location_coverage}",
         f"Rows loaded: {rows_loaded}",
         f"Rows rejected: {rows_rejected}",
-        f"Source metrics: {metrics_summary}",
     ]
-    rows = report_rows or []
+    if no_data:
+        lines.extend([
+            "NO SOURCE ACTIVITY RECEIVED.",
+            "Business KPI values are UNKNOWN, not zero.",
+            "Check database connection, event capture, event types, and extraction dates.",
+        ])
+    if missing_locations:
+        lines.append("Locations without source events: " + ", ".join(str(x) for x in missing_locations))
     if rows:
-        lines.append("Location KPIs:")
+        lines.append("Financial summary by currency:")
+        lines.extend(currency_summary_lines)
         for row in rows:
             lines.append(
                 "- {location_id} ({country}): purchase {purchase} {currency}; "
@@ -111,54 +350,49 @@ def build_weekly_report_email(
                 "stockouts {stockouts}; price alerts {price_alerts}".format(
                     location_id=row.get("location_id", "unknown"),
                     country=row.get("country", ""),
-                    purchase=float(row.get("total_purchase_cost") or 0),
-                    waste=float(row.get("total_waste_cost") or 0),
+                    purchase=as_float(row.get("total_purchase_cost")),
+                    waste=as_float(row.get("total_waste_cost")),
                     currency=row.get("currency", ""),
-                    ratio=float(row.get("waste_ratio") or 0),
+                    ratio=as_float(row.get("waste_ratio")),
                     stockouts=int(row.get("stockout_events_count") or 0),
                     price_alerts=int(row.get("price_alert_events_count") or 0),
                 )
             )
     else:
-        lines.append("No location KPI rows were published for this period.")
-    text = "\n".join(lines)
-    safe_week = escape(str(week_start))
-    safe_status = escape(str(status))
-    safe_rows_loaded = escape(str(rows_loaded))
-    safe_rows_rejected = escape(str(rows_rejected))
-    safe_metrics = escape(str(metrics_summary))
-    report_html_rows = "".join(
-        "<tr>"
-        f"<td>{escape(str(row.get('location_id', 'unknown')))}</td>"
-        f"<td>{escape(str(row.get('country', '')))}</td>"
-        f"<td>{escape(str(row.get('currency', '')))} {float(row.get('total_purchase_cost') or 0):,.2f}</td>"
-        f"<td>{escape(str(row.get('currency', '')))} {float(row.get('total_waste_cost') or 0):,.2f}</td>"
-        f"<td>{float(row.get('waste_ratio') or 0):.1%}</td>"
-        f"<td>{int(row.get('stockout_events_count') or 0)}</td>"
-        f"<td>{int(row.get('price_alert_events_count') or 0)}</td>"
-        "</tr>"
-        for row in rows
-    )
-    if not report_html_rows:
-        report_html_rows = '<tr><td colspan="7">No location KPI rows were published for this period.</td></tr>'
-    html = (
-        "<!doctype html><html><body style=\"margin:0;background:#f7f1e7;color:#382b24;font-family:Arial,sans-serif\">"
-        "<main style=\"max-width:620px;margin:32px auto;padding:28px;background:#fffdf9;border-radius:16px\">"
-        "<p style=\"color:#762b3e;font-weight:bold;letter-spacing:.12em\">BRASALAND</p>"
-        f"<h1 style=\"color:#762b3e\">{safe_week} — {safe_status}</h1>"
-        "<p>The weekly reporting run finished with the current summary below.</p>"
-        "<ul><li>Rows loaded: <strong>"
-        f"{safe_rows_loaded}</strong></li><li>Rows rejected: <strong>{safe_rows_rejected}</strong></li>"
-        f"<li>Source metrics: {safe_metrics}</li></ul>"
-        "<h2>Weekly Location Cost &amp; Waste KPIs</h2>"
-        "<div style=\"overflow-x:auto\"><table style=\"border-collapse:collapse;width:100%;font-size:13px\">"
-        "<thead><tr><th>Location</th><th>Country</th><th>Purchase cost</th><th>Waste cost</th>"
-        "<th>Waste ratio</th><th>Stockouts</th><th>Price alerts</th></tr></thead>"
-        f"<tbody>{report_html_rows}</tbody></table></div>"
-        "</main></body></html>"
-    )
-    return {"to": recipients, "subject": subject, "html": html, "text": text}
+        lines.append("No location KPI rows were published; no values are inferred.")
+    text_body = "\n".join(lines)
 
+    safe_week = escape(str(week_start))
+    safe_status = escape(status_label)
+    safe_window = escape(source_window)
+    safe_rejected = escape(rejected_label)
+    html = (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'></head>"
+        "<body style='margin:0;padding:0;background:#f3eee7;color:#382b24;font-family:Arial,Helvetica,sans-serif'>"
+        "<table role='presentation' cellpadding='0' cellspacing='0' style='width:100%;background:#f3eee7;padding:18px 8px'><tr><td>"
+        "<main style='max-width:720px;margin:0 auto;padding:24px;background:#fffdf9;border:1px solid #e8dfd4'>"
+        "<p style='margin:0;color:#762b3e;font-weight:700;letter-spacing:.18em;font-size:12px'>BRASALAND</p>"
+        f"<h1 style='margin:9px 0 4px;color:#762b3e;font-size:25px'>{safe_week} WEEKLY CLOSEOUT</h1>"
+        f"<p style='margin:0;color:#75675d;font-size:13px'>Run status: <strong>{safe_status}</strong> · Source window: {safe_window}</p>"
+        + alert_html
+        + kpi_cards
+        + summary_html
+        + "<h2 style='margin:24px 0 8px;color:#6e2c3b;font-size:17px'>Purchase vs waste by location</h2>"
+        + purchase_waste_html
+        + ratio_html
+        + alerts_html
+        + detail_html
+        + "<h2 style='margin:24px 0 8px;color:#6e2c3b;font-size:17px'>Source coverage</h2>"
+        + "<p style='margin:4px 0;font-size:13px'>"
+        + f"{distinct_locations} of {expected_locations or 'unknown'} expected locations observed · "
+        + f"{rows_extracted} events extracted · {rows_rejected} rejected</p>"
+        + missing_html
+        + "<p style='margin:26px 0 0;padding-top:12px;border-top:1px solid #e8dfd4;color:#8a7b70;font-size:11px'>"
+        "Brasaland Business Intelligence · Missing telemetry is not equivalent to zero business activity.</p>"
+        "</main></td></tr></table></body></html>"
+    )
+
+    return {"to": recipients, "subject": subject, "html": html, "text": text_body}
 
 def _pipeline_logger() -> logging.Logger:
     try:
@@ -1241,7 +1475,26 @@ def weekly_location_cost_waste_flow(
 
             rows_loaded = load_state.result()
             last_completed_stage = "load"
-            status = "partial" if transformed["rows_rejected"] else "completed"
+
+            if transformed["rows_rejected"]:
+                status = "partial"
+            elif (
+                extracted["rows_extracted"] == 0
+                or transformed["rows_processed"] == 0
+            ):
+                status = "no_data"
+            else:
+                status = "completed"
+
+            if extracted["rows_extracted"] == 0:
+                source_metrics["business_data_state"] = "no_source_events"
+            elif transformed["rows_processed"] == 0:
+                source_metrics["business_data_state"] = "no_kpi_events"
+            else:
+                source_metrics["business_data_state"] = "available"
+
+            source_metrics["watermark_from"] = watermark_from.isoformat()
+            source_metrics["watermark_to"] = watermark_to.isoformat()
             error_summary = "; ".join(transformed["quality_issues"]) or None
 
             save_pipeline_run(
@@ -1263,7 +1516,7 @@ def weekly_location_cost_waste_flow(
             )
 
             report_email_sent = False
-            if status in {"completed", "partial"} and os.getenv("SEND_WEEKLY_REPORT_EMAIL", "false").strip().lower() in {"1", "true", "yes"}:
+            if status in {"completed", "partial", "no_data"} and os.getenv("SEND_WEEKLY_REPORT_EMAIL", "false").strip().lower() in {"1", "true", "yes"}:
                 report_email_sent = send_weekly_report_email(
                     week_start=target_week.isoformat(),
                     status=status,
