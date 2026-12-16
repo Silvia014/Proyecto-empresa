@@ -334,6 +334,7 @@ The implemented pipeline uses Prefect 3 for task execution, retries, caching, fl
 
 - `completed`: required stages and final audit update succeeded with no rejected source records.
 - `partial`: the flow completed but source-quality problems caused event rejection or blocked a location/week from publication.
+- `no_data`: the source query returned no events, or events were extracted but none were eligible for the business KPIs. It is not a successful zero-performance result; published business KPIs are unknown.
 - `failed`: a critical task or unexpected execution error stopped the flow.
 - Extraction, transformation, and load subflow states are checked explicitly with `return_state=True`; a failure in these critical stages fails the flow.
 - The evaluation snapshot is non-critical. Its failed state is logged through the Prefect flow logger and does not fail the main load.
@@ -341,6 +342,12 @@ The implemented pipeline uses Prefect 3 for task execution, retries, caching, fl
 - Database tasks use 3 retries with a fixed 5-second delay. A retry replays the full reporting window through the idempotent upsert.
 
 The transformation cache key is based on task inputs, including the transform revision. A result can be reused for up to one hour when the same inputs are supplied; `persist_result=True` lets Prefect retrieve the cached result.
+
+### Business report presentation and empty-source behavior
+
+The weekly Resend message is an HTML executive report, not a Markdown-only email. It includes summary cards, email-safe horizontal bar visuals for purchase versus waste, waste ratio and operational alerts, a financial summary grouped by currency, and location-level KPI detail. COP and USD are never aggregated together.
+
+When no source events are extracted, the flow status is `no_data`. When telemetry exists but no KPI-eligible event exists, the source metrics identify `no_kpi_events`. The email warns that the business KPIs are unknown rather than zero, shows source-window/location coverage, and withholds financial charts when no validated KPI rows exist. Missing location events are a coverage signal, not proof of no business activity.
 
 ### Production configuration
 

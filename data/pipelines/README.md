@@ -82,6 +82,14 @@ uv run prefect deploy --all
 
 The Monday schedule runs from GitHub Actions after this workflow is merged into the repository's default branch. Configure the Actions secrets `DATABASE_URL` or both `SOURCE_DATABASE_URL` and `REPORTING_DATABASE_URL`, plus `RESEND_API_KEY`. The workflow uses `Brasaland <reservas@brasaland.site>` as the sender and `roldansilvi@gmail.com` as the recipient. Set `SEND_WEEKLY_REPORT_EMAIL=true` only in this weekly workflow; ordinary pipeline and nightly-export runs do not send duplicate emails. GitHub scheduled runs can start a few minutes after the cron time during periods of high load.
 
+## Weekly email report and no-data handling
+
+The weekly Resend email is an executive-style HTML report with KPI cards, purchase-versus-waste bars, waste-ratio bars, operational-alert bars, a currency-separated financial summary, and source-coverage details. It uses HTML tables and inline styles for email-client compatibility; it does not depend on JavaScript, canvas, or externally hosted chart images.
+
+If the extraction window returns no source events, the run is recorded as `no_data`, not `completed`. The email displays a prominent **NO SOURCE ACTIVITY RECEIVED** warning and states that business KPIs are unknown rather than zero. When events are extracted but none are KPI-eligible, the email explains that distinction. No financial bars are fabricated when there are no validated KPI rows.
+
+The email also lists locations with no observed events. That list is a source-coverage warning; it is not evidence that those locations had zero business activity.
+
 ## Install and lock dependencies
 
 The Prefect 3 runtime is declared in the root project and API requirements. After pulling this branch, regenerate the lockfile and sync the environment:

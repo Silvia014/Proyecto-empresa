@@ -24,6 +24,8 @@ on:
       - "services/api/requirements.txt"
       - "tests/test_business_performance_pipeline.py"
       - "tests/test_reporting_api.py"
+      - "tests/test_pipeline_observability.py"
+      - "tests/test_weekly_report_email.py"
 
 permissions:
   contents: read
@@ -52,4 +54,4 @@ jobs:
       - name: Run tests
         env:
           DATABASE_URL: 'sqlite:///:memory:'
-        run: PYTHONPATH=services/api uv run --python 3.12 pytest -q tests/test_business_performance_pipeline.py tests/test_reporting_api.py
+        run: PYTHONPATH=services/api uv run --python 3.12 pytest -q tests/test_business_performance_pipeline.py tests/test_reporting_api.py tests/test_pipeline_observability.py tests/test_weekly_report_email.py
