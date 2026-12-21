@@ -84,80 +84,132 @@ def build_weekly_report_email(
     source_metrics: dict[str, Any] | None = None,
     report_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build an email containing the published location KPIs and run metadata."""
-    recipients = get_report_recipients()
+    """Explain the week's published cost and waste results in business terms."""
+    week = date.fromisoformat(week_start)
+    week_end = week + timedelta(days=6)
+    period = f"{week:%d %b %Y} to {week_end:%d %b %Y}"
     metrics = source_metrics or {}
-    metrics_summary = ", ".join(
-        f"{key}={value}"
-        for key, value in sorted(metrics.items(), key=lambda item: str(item[0]))
-    ) or "No source metrics recorded."
-
-    subject = f"Brasaland weekly report — {week_start} ({status})"
-    lines = [
-        "Brasaland Weekly Location Cost & Waste Report",
-        f"Week: {week_start}",
-        f"Status: {status}",
-        f"Rows loaded: {rows_loaded}",
-        f"Rows rejected: {rows_rejected}",
-        f"Source metrics: {metrics_summary}",
-    ]
     rows = report_rows or []
+    expected = metrics.get("expected_location_count")
+    location_count = len({row.get("location_id") for row in rows})
+    coverage = (
+        f"{location_count} of {expected} locations have published results."
+        if isinstance(expected, int) and expected > 0
+        else f"Locations with published results: {location_count}."
+    )
+
     if rows:
-        lines.append("Location KPIs:")
-        for row in rows:
-            lines.append(
-                "- {location_id} ({country}): purchase {purchase} {currency}; "
-                "waste {waste} {currency}; waste ratio {ratio:.1%}; "
-                "stockouts {stockouts}; price alerts {price_alerts}".format(
-                    location_id=row.get("location_id", "unknown"),
-                    country=row.get("country", ""),
-                    purchase=float(row.get("total_purchase_cost") or 0),
-                    waste=float(row.get("total_waste_cost") or 0),
-                    currency=row.get("currency", ""),
-                    ratio=float(row.get("waste_ratio") or 0),
-                    stockouts=int(row.get("stockout_events_count") or 0),
-                    price_alerts=int(row.get("price_alert_events_count") or 0),
-                )
-            )
+        headline = "Cost and waste results are available"
+        summary = "The table shows recorded purchases, waste, stockouts, and price alerts by restaurant."
+        if status == "partial" or (isinstance(expected, int) and location_count < expected):
+            headline = "Partial cost and waste results"
+            summary += " Missing locations are excluded from these results."
+    elif status not in {"completed", "partial"}:
+        headline = "Cost and waste results are unavailable"
+        summary = "The report did not complete successfully. Check the reporting job before using these figures."
+    elif metrics.get("rows_extracted") == 0:
+        headline = "No inventory activity was received"
+        summary = (
+            "The reporting job finished, but it found no inventory events for this week. "
+            "Purchase costs, waste, stockouts, and price alerts are therefore unknown. "
+            "Check whether restaurants recorded stock movements and whether those records reached the reporting system."
+        )
     else:
-        lines.append("No location KPI rows were published for this period.")
-    text = "\n".join(lines)
-    safe_week = escape(str(week_start))
-    safe_status = escape(str(status))
-    safe_rows_loaded = escape(str(rows_loaded))
-    safe_rows_rejected = escape(str(rows_rejected))
-    safe_metrics = escape(str(metrics_summary))
-    report_html_rows = "".join(
-        "<tr>"
-        f"<td>{escape(str(row.get('location_id', 'unknown')))}</td>"
-        f"<td>{escape(str(row.get('country', '')))}</td>"
-        f"<td>{escape(str(row.get('currency', '')))} {float(row.get('total_purchase_cost') or 0):,.2f}</td>"
-        f"<td>{escape(str(row.get('currency', '')))} {float(row.get('total_waste_cost') or 0):,.2f}</td>"
-        f"<td>{float(row.get('waste_ratio') or 0):.1%}</td>"
-        f"<td>{int(row.get('stockout_events_count') or 0)}</td>"
-        f"<td>{int(row.get('price_alert_events_count') or 0)}</td>"
-        "</tr>"
-        for row in rows
-    )
-    if not report_html_rows:
-        report_html_rows = '<tr><td colspan="7">No location KPI rows were published for this period.</td></tr>'
+        headline = "No cost and waste results were published"
+        summary = "Check the reporting job before drawing conclusions about purchases, waste, or stock levels."
+
+    notes = []
+    if rows_rejected:
+        notes.append(f"Records excluded because they could not be processed: {rows_rejected}.")
+    if rows_loaded and not rows:
+        notes.append(f"The job saved {rows_loaded} records, but this email has no location breakdown.")
+
+    def number(row, field, format_spec, prefix=""):
+        value = row.get(field)
+        if value is None:
+            return "Unavailable"
+        numeric = int(value) if format_spec.endswith("d") else float(value)
+        return f"{prefix}{format(numeric, format_spec)}"
+
+    headers = ("Location", "Country", "Purchases", "Waste cost", "Waste as % of purchases", "Low-stock alerts", "Price alerts")
+    chart_sections = []
+    table_rows = []
+    for row in rows:
+        currency = str(row.get("currency") or "")
+        prefix = f"{currency} " if currency else ""
+        table_rows.append((
+            str(row.get("location_id") or "Unknown location"), str(row.get("country") or "—"),
+            number(row, "total_purchase_cost", ",.2f", prefix),
+            number(row, "total_waste_cost", ",.2f", prefix),
+            number(row, "waste_ratio", ".1%") if row.get("total_purchase_cost") and float(row["total_purchase_cost"]) > 0 else "Unavailable",
+            number(row, "stockout_events_count", ",d"),
+            number(row, "price_alert_events_count", ",d"),
+        ))
+
+        purchases = row.get("total_purchase_cost")
+        waste = row.get("total_waste_cost")
+        if purchases is None or waste is None:
+            continue
+        purchases, waste = float(purchases), float(waste)
+        if not (purchases >= 0 and waste >= 0):
+            continue
+        scale = max(purchases, waste) or 1
+        location = escape(table_rows[-1][0])
+        bars = []
+        for label, amount, color in (("Purchases", purchases, "#762b3e"), ("Waste cost", waste, "#a25a24")):
+            width = round(100 * amount / scale, 2)
+            value = escape(f"{prefix}{amount:,.2f}")
+            bar = (
+                f'<table role="presentation" width="{width}%" cellspacing="0" cellpadding="0" '
+                f'style="width:{width}%"><tr><td bgcolor="{color}" height="8" '
+                f'style="height:8px;font-size:0;line-height:0">&nbsp;</td></tr></table>'
+                if width else ""
+            )
+            bars.append(f'<p style="margin:8px 0 4px">{label} <strong>{value}</strong></p>{bar}')
+        chart_sections.append(f'<h3 style="margin:16px 0 0">{location}</h3>' + "".join(bars))
+
+    if table_rows:
+        notes.append("Waste as a percentage of purchases compares recorded costs in the same week.")
+        notes.append("Low-stock and supplier price alerts count recorded warnings.")
+
+    dashboard = "https://erp.brasaland.site/dashboard/business-intelligence"
+    lines = ["Brasaland weekly closeout", period, "", headline, summary, coverage, *notes]
+    table = ""
+    if table_rows:
+        lines.extend(["", " | ".join(headers), *(" | ".join(row) for row in table_rows)])
+        cells = "".join(f'<th scope="col" style="padding:8px;text-align:left">{escape(label)}</th>' for label in headers)
+        body = "".join(
+            "<tr>" + "".join(f'<td style="padding:8px;border-top:1px solid #e8ded4">{escape(value)}</td>' for value in row) + "</tr>"
+            for row in table_rows
+        )
+        table = (
+            '<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;font-size:13px">'
+            f'<thead style="background:#f7f1e7"><tr>{cells}</tr></thead><tbody>{body}</tbody></table></div>'
+        )
+
+    chart = ""
+    if chart_sections:
+        chart = (
+            '<h2 style="font-size:19px">Purchases and waste by restaurant</h2>'
+            '<p>Each restaurant has its own scale. Compare the labelled amounts across restaurants.</p>'
+            + "".join(chart_sections)
+        )
+
+    paragraphs = "".join(f"<p>{escape(line)}</p>" for line in (summary, coverage, *notes))
     html = (
-        "<!doctype html><html><body style=\"margin:0;background:#f7f1e7;color:#382b24;font-family:Arial,sans-serif\">"
-        "<main style=\"max-width:620px;margin:32px auto;padding:28px;background:#fffdf9;border-radius:16px\">"
-        "<p style=\"color:#762b3e;font-weight:bold;letter-spacing:.12em\">BRASALAND</p>"
-        f"<h1 style=\"color:#762b3e\">{safe_week} — {safe_status}</h1>"
-        "<p>The weekly reporting run finished with the current summary below.</p>"
-        "<ul><li>Rows loaded: <strong>"
-        f"{safe_rows_loaded}</strong></li><li>Rows rejected: <strong>{safe_rows_rejected}</strong></li>"
-        f"<li>Source metrics: {safe_metrics}</li></ul>"
-        "<h2>Weekly Location Cost &amp; Waste KPIs</h2>"
-        "<div style=\"overflow-x:auto\"><table style=\"border-collapse:collapse;width:100%;font-size:13px\">"
-        "<thead><tr><th>Location</th><th>Country</th><th>Purchase cost</th><th>Waste cost</th>"
-        "<th>Waste ratio</th><th>Stockouts</th><th>Price alerts</th></tr></thead>"
-        f"<tbody>{report_html_rows}</tbody></table></div>"
-        "</main></body></html>"
+        '<!doctype html><html lang="en"><body style="margin:0;background:#f7f1e7;color:#382b24;font-family:Arial,sans-serif">'
+        '<main style="max-width:680px;margin:24px auto;padding:24px;background:#fffdf9">'
+        '<h1 style="color:#762b3e;font-size:24px">Brasaland weekly closeout</h1>'
+        f'<p>{escape(period)}</p><h2 style="color:#762b3e;font-size:19px">{escape(headline)}</h2>'
+        f'{paragraphs}{chart}{table}<p><a style="color:#762b3e" href="{dashboard}">Open the ERP dashboard</a></p>'
+        '</main></body></html>'
     )
-    return {"to": recipients, "subject": subject, "html": html, "text": text}
+    lines.extend(["", f"Open the ERP dashboard: {dashboard}"])
+    return {
+        "to": get_report_recipients(),
+        "subject": f"Brasaland weekly closeout | {period} | {headline}",
+        "html": html, "text": "\n".join(lines),
+    }
 
 
 def _pipeline_logger() -> logging.Logger:
