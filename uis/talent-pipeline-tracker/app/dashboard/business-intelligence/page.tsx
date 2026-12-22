@@ -1,4 +1,4 @@
-import Image from "next/image";
+import ForecastChart from "./forecast-chart";
 import Link from "next/link";
 import BusinessDashboard from "../_components/business-dashboard";
 
@@ -57,7 +57,7 @@ export default function BusinessIntelligencePage() {
             Actual and forecast sales for January 2024 through December 2025.
             The historical variability band covered 14 of 24 months.
           </p>
-          <Image src="/brasaland-sales-forecast.png" width={1760} height={800} alt="Monthly actual and forecast sales in USD with a shaded P10–P90 variability band." className="mt-4 h-auto w-full" />
+          <ForecastChart />
         </section>
         <BusinessDashboard />
       </div>
