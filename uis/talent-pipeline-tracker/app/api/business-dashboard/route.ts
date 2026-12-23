@@ -19,6 +19,8 @@ async function readAllRows<T>(
   }
 }
 
+type OrderLocation = { id: string; name: string; country: string };
+
 type OrderRow = {
   id: string;
   customerId: string | null;
@@ -33,7 +35,7 @@ type OrderRow = {
   paymentStatus: string;
   guestCount: number | null;
   reservationId: string | null;
-  Location: { name: string } | { name: string }[] | null;
+  Location: OrderLocation | OrderLocation[] | null;
   OrderItem: Array<{ dishName: string; quantity: number; subtotal: number; menuItemId: string | null }>;
 };
 
@@ -61,7 +63,7 @@ export async function GET(request: Request) {
   try {
     const [orders, reservations, feedbackRows, customers] = await Promise.all([
       readAllRows<OrderRow>(async (from, to) => supabase.from("Order")
-        .select('id, customerId, createdAt, total, subtotal, discount, brasapointsDiscount, currency, source, status, paymentStatus, guestCount, reservationId, Location(name), OrderItem(dishName, quantity, subtotal, menuItemId)')
+        .select('id, customerId, createdAt, total, subtotal, discount, brasapointsDiscount, currency, source, status, paymentStatus, guestCount, reservationId, Location(id, name, country), OrderItem(dishName, quantity, subtotal, menuItemId)')
         .order("createdAt", { ascending: false })
         .range(from, to)),
       readAllRows<ReservationRow>(async (from, to) => supabase.from("reservations")
@@ -124,8 +126,24 @@ export async function GET(request: Request) {
     const reportWeekRevenueByCurrency: Record<string, number> = {};
     const reportWeekOrderValueByCurrency: Record<string, number> = {};
     const reportWeekCustomers = new Set<string>();
+    const weeklyLocations = new Map<string, {
+      location: string; country: string; currency: string; orders: number; paidOrders: number; paidRevenue: number;
+    }>();
     for (const order of reportWeekOrders) {
       const currency = (order.currency || "UNKNOWN").toUpperCase();
+      const location = Array.isArray(order.Location) ? order.Location[0] : order.Location;
+      const key = JSON.stringify([location?.id ?? null, currency]);
+      const row = weeklyLocations.get(key) ?? {
+        location: location?.name ?? "Unknown location",
+        country: location?.country ?? "Unknown",
+        currency, orders: 0, paidOrders: 0, paidRevenue: 0,
+      };
+      row.orders += 1;
+      if (order.paymentStatus === "PAID") {
+        row.paidOrders += 1;
+        row.paidRevenue += Number(order.total || 0);
+      }
+      weeklyLocations.set(key, row);
       reportWeekOrderValueByCurrency[currency] = (reportWeekOrderValueByCurrency[currency] ?? 0) + Number(order.total || 0);
       if (order.customerId) reportWeekCustomers.add(order.customerId);
       if (order.paymentStatus === "PAID") {
@@ -201,6 +219,7 @@ export async function GET(request: Request) {
     const response = {
       generatedAt: new Date().toISOString(),
       reportingPeriod: reportWeek,
+      weeklyLocations: [...weeklyLocations.values()].sort((a, b) => a.country.localeCompare(b.country) || a.location.localeCompare(b.location)),
       staffSchedule,
       customerCount: customers.length,
       customerMessages: customerMessages.slice(0, 8).map((item) => ({

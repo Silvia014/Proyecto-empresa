@@ -28,7 +28,7 @@ export type StaffPermission =
 const rolePermissions: Record<StaffRole, StaffPermission[]> = {
   superadmin: ["dashboard", "suppliers", "locations", "customers", "orders", "reservations", "candidates", "inventory", "hr", "brasapuntos", "profile", "knowledge"],
   admin: ["dashboard", "suppliers", "locations", "customers", "orders", "reservations", "candidates", "inventory", "hr", "brasapuntos", "profile", "knowledge"],
-  manager_hr: ["locations", "customers", "candidates", "inventory", "hr", "profile", "knowledge"],
+  manager_hr: ["suppliers", "locations", "customers", "candidates", "inventory", "hr", "profile", "knowledge"],
   marketing: ["locations", "customers", "suppliers", "profile", "knowledge"],
   economato: ["locations", "suppliers", "orders", "inventory", "profile", "knowledge"],
   chef: ["suppliers", "locations", "customers", "orders", "reservations", "inventory", "brasapuntos", "profile", "knowledge"],

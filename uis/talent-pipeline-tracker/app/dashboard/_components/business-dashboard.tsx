@@ -5,10 +5,11 @@ import { createClient } from "@/lib/supabase/client";
 
 type MoneyMap = Record<string, number>;
 type NullableMoneyMap = Record<string, number | null>;
-type DashboardData = {
+export type DashboardData = {
   generatedAt: string;
   reportingPeriod: { start: string; end: string };
   customerCount: number;
+  weeklyLocations: Array<{ location: string; country: string; currency: string; orders: number; paidOrders: number; paidRevenue: number }>;
   customerMessages: Array<{ category: string; message: string; status: string; createdAt: string; customerName: string; customerEmail: string }>;
   staffSchedule: { available: boolean; staff: Array<{ name: string; shifts: number }>; shiftsByDay: Array<{ date: string; shifts: number }>; shiftsCount: number };
   orders: Array<{
@@ -43,7 +44,7 @@ type DashboardData = {
   dataAvailability: { customerFeedback: boolean; orderGuestCount: boolean; staffRota: boolean; customerMessages: boolean; note: string; recentFeedback: Array<{ rating: number; comment: string; createdAt: string }> };
 };
 
-type InventoryReport = {
+export type InventoryReport = {
   week_start: string | null;
   locations: Array<{
     location_id: string; country: string; total_purchase_cost: number; total_waste_cost: number;
@@ -104,6 +105,22 @@ export default function BusinessDashboard() {
   const [loading, setLoading] = useState(true);
   const [inventoryReport, setInventoryReport] = useState<InventoryReport | null>(null);
   const [inventoryError, setInventoryError] = useState("");
+  const [exportError, setExportError] = useState("");
+  const [exporting, setExporting] = useState(false);
+
+  async function downloadReport(format: "csv" | "xlsx" | "html") {
+    if (!data) return;
+    setExporting(true);
+    setExportError("");
+    try {
+      const { exportBusinessReport } = await import("../business-intelligence/export-report");
+      await exportBusinessReport(format, data, inventoryReport);
+    } catch {
+      setExportError("The report could not be exported. Please try again.");
+    } finally {
+      setExporting(false);
+    }
+  }
 
   const load = useCallback(async () => {
     try {
@@ -176,11 +193,35 @@ export default function BusinessDashboard() {
           {loading ? "Refreshing…" : "Refresh now"}
         </button>
       </div>
+      {data && <div className="mt-4 flex flex-wrap gap-2" aria-label="Export business report">
+        {([["csv", "CSV"], ["xlsx", "Excel"], ["html", "HTML"]] as const).map(([format, label]) => (
+          <button key={format} type="button" disabled={exporting || loading || Boolean(error)} onClick={() => void downloadReport(format)}
+            className="rounded-xl border border-[#5a1f2b] px-4 py-2 text-sm font-medium text-[#5a1f2b] disabled:opacity-50">
+            Export {label}
+          </button>
+        ))}
+      </div>}
+      {exportError && <p role="alert" className="mt-2 text-sm text-red-800">{exportError}</p>}
       {error && <p role="alert" className="mt-5 rounded-xl bg-red-50 p-4 text-sm text-red-800">{error}</p>}
       {data && <p className="mt-4 text-xs text-gray-500">Updated {dateTime(data.generatedAt)} · Refreshes automatically every 30 seconds</p>}
     </section>
 
     {data && <>
+      <section className={panel}>
+        <h3 className="text-xl font-semibold text-[#5a1f2b]">Restaurant performance · last full week</h3>
+        <p className="mt-2 text-sm text-gray-700">Week starting {data.reportingPeriod.start}. Revenue includes paid orders, shown in their original currency.</p>
+        {data.weeklyLocations.length ? <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[36rem] text-left text-sm text-gray-800">
+            <thead><tr>{["Country", "Restaurant", "Orders", "Paid orders", "Paid revenue"].map((label) => <th className="p-2" key={label} scope="col">{label}</th>)}</tr></thead>
+            <tbody>{data.weeklyLocations.map((row, index) => (
+              <tr className="border-t border-[#eadfce]" key={index}>
+                <td className="p-2">{row.country}</td><td className="p-2">{row.location}</td><td className="p-2">{row.orders}</td>
+                <td className="p-2">{row.paidOrders}</td><td className="p-2">{formatMoney(row.paidRevenue, row.currency)}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div> : <p className="mt-4 text-sm text-gray-600">No orders were recorded in this period.</p>}
+      </section>
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <article className={card}><p className="text-sm text-gray-600">Revenue received · last full week</p><p className="mt-3 text-xl font-semibold text-[#5a1f2b]">{moneyList(data.metrics.reportWeekRevenueByCurrency) || "—"}</p><p className="mt-2 text-xs text-gray-500">{data.metrics.reportWeekPaidOrderCount} paid orders · week starting {data.reportingPeriod.start}</p></article>
         <article className={card}><p className="text-sm text-gray-600">Order value · last full week</p><p className="mt-3 text-xl font-semibold text-[#5a1f2b]">{moneyList(data.metrics.reportWeekOrderValueByCurrency) || "—"}</p><p className="mt-2 text-xs text-gray-500">All non-cancelled orders, including unpaid</p></article>
