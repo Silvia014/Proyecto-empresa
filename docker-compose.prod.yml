@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: services/Dockerfile
+    user: "10001:10001"
+    security_opt: [no-new-privileges:true]
     env_file:
       - .env.local
     command:
@@ -15,7 +17,7 @@ services:
       - --port
       - "8000"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     restart: unless-stopped
     networks:
       - app-network
@@ -27,11 +29,12 @@ services:
       args:
         NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
         NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY}
+    security_opt: [no-new-privileges:true]
     env_file:
       - .env.local
     ports:
-      - "3000:3000"
-      - "3001:3001"
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3001:3001"
     depends_on:
       - api
     restart: unless-stopped

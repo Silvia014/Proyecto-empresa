@@ -86,18 +86,13 @@ chatForm?.addEventListener("submit", async (event) => {
 
     const rawResponse = await response.text();
 
-    console.log("Chat API status:", response.status);
-    console.log("Chat API raw response:", rawResponse);
-
     let result;
 
     try {
       result = JSON.parse(rawResponse);
-    } catch (parseError) {
+    } catch {
       console.error("Chat API parse error:", {
         status: response.status,
-        rawResponse,
-        error: parseError,
       });
 
       throw new Error(
@@ -108,7 +103,6 @@ chatForm?.addEventListener("submit", async (event) => {
     if (!response.ok) {
       console.error("Chat API error:", {
         status: response.status,
-        response: result,
       });
 
       throw new Error(
@@ -118,9 +112,7 @@ chatForm?.addEventListener("submit", async (event) => {
 
     addMessage(result.answer, "assistant");
 
-  } catch (error) {
-    console.error("Chat error:", error);
-
+  } catch {
     addMessage(
       "Something went wrong while getting a response. Please try again.",
       "assistant"
