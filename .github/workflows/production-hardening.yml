@@ -1,0 +1,41 @@
+name: Production container checks
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - docker-compose.prod.yml
+      - services/Dockerfile
+      - uis/Dockerfile.prod
+      - uis/nginx.conf
+      - scripts/check_production_config.py
+      - .github/workflows/production-hardening.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://example.invalid
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: placeholder
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check_production_config.py
+      - run: node --check chat.js
+      - name: Verify API permissions
+        run: |
+          docker build -f services/Dockerfile -t local-api .
+          docker run --rm --user 10001:10001 --security-opt no-new-privileges local-api sh -ec '
+            test -r services/api/app/main.py
+            test ! -w services/api/app/main.py
+            for dir in .local data/eval data/raw/rfp-intake; do
+              test "$(stat -c %a "$dir")" = 700
+              touch "$dir/test"
+            done'
+      - name: Verify interface user and proxy configuration
+        run: |
+          docker build -f uis/Dockerfile.prod --build-arg NEXT_PUBLIC_SUPABASE_URL --build-arg NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY -t local-ui .
+          docker run --rm --add-host api:127.0.0.1 --security-opt no-new-privileges local-ui sh -ec '
+            test "$(id -u)" != 0
+            test -r .next/BUILD_ID
+            nginx -t'

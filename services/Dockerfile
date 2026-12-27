@@ -15,6 +15,10 @@ COPY data/ ./data/
 COPY alembic.ini ./
 
 RUN uv sync --frozen --no-dev
+RUN groupadd -g 10001 brasaland && useradd -m -u 10001 -g brasaland brasaland \
+    && chmod -R g+rX /app/services /app/src /app/mcps /app/data \
+    && chgrp -R brasaland /app/services /app/src /app/mcps /app/data \
+    && install -d -o brasaland -g brasaland -m 0700 /app/.local /app/data/eval /app/data/raw/rfp-intake
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app:/app/services/api"
